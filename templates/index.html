@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>板块+个股</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Cpath d='M5 23L11 16L17 19L27 7' stroke='%23d4a94e' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1>板块+个股</h1>
+      <span class="sub">个股 K 线 · <a class="nav-link" href="/">首页</a> · <a class="nav-link" href="/multi">大盘+板块+个股</a> · <a class="nav-link" href="/overview">大盘+板块</a></span>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="workspace">
+      <aside class="sidebar">
+        <div class="sidebar-tabs">
+          <button type="button" class="side-tab active" data-kind="concept">概念板块</button>
+          <button type="button" class="side-tab" data-kind="industry">行业板块</button>
+        </div>
+        <div id="sidebar-body" class="sidebar-body">
+          <div class="sidebar-loading">加载中…</div>
+        </div>
+      </aside>
+
+      <div class="workspace-main">
+    <section id="hint" class="hint">
+      <p>返回<a class="nav-link" href="/">首页</a>搜索个股，或从左侧侧边栏选择板块和成分股。</p>
+    </section>
+
+    <section id="loading" class="loading hidden">
+      <div class="spinner"></div>
+      <p>正在拉取数据…</p>
+    </section>
+
+    <section id="error" class="error hidden"></section>
+
+    <section id="result" class="hidden">
+      <div class="quote-row">
+        <div class="quote-main">
+          <div class="stock-title">
+            <span id="stock-name">--</span>
+            <span id="stock-code" class="muted">--</span>
+          </div>
+          <div class="price-line">
+            <span id="price" class="price">--</span>
+            <span id="change" class="change">--</span>
+          </div>
+          <div id="quote-extra" class="quote-extra"></div>
+        </div>
+        <div id="quote-error" class="quote-error hidden"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>日 K 走势</h2>
+          <span class="muted small">K线 · 红涨绿跌 · 下方成交量 · 可拖时间轴</span>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="chart"></canvas>
+          <div id="tooltip" class="tooltip hidden"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="sector-result" class="hidden">
+      <div class="sector-panel">
+        <div class="panel-head">
+          <h2 id="sector-title">板块</h2>
+          <span id="sector-meta" class="muted small"></span>
+        </div>
+        <div id="sector-stats" class="sector-stats"></div>
+        <div id="sector-candidates" class="chips"></div>
+        <div id="sector-chart-block" class="sector-chart-block hidden">
+          <div class="panel-head">
+            <h2>板块 K 线</h2>
+            <span id="sector-chart-meta" class="muted small"></span>
+          </div>
+          <div class="chart-wrap sector-chart-wrap">
+            <canvas id="sector-chart"></canvas>
+            <div id="sector-tooltip" class="tooltip hidden"></div>
+          </div>
+        </div>
+        <div id="sector-tools" class="sector-tools hidden">
+          <input id="sector-filter" type="text" placeholder="在本板块内筛选代码或名称">
+        </div>
+        <div class="table-wrap sector-table-wrap">
+          <table>
+            <thead>
+              <tr><th>#</th><th>代码</th><th>名称</th><th>现价</th><th>涨跌幅</th><th>换手</th><th>成交额</th></tr>
+            </thead>
+            <tbody id="sector-stocks"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="side-view" class="hidden">
+      <div class="side-head">
+        <h2 id="side-name">--</h2>
+        <div class="side-head-right">
+          <select class="bars-select" id="side-bars" title="显示K线根数">
+            <option value="30">30根</option>
+            <option value="60" selected>60根</option>
+            <option value="90">90根</option>
+            <option value="120">120根</option>
+            <option value="250">250根</option>
+          </select>
+          <span id="side-meta" class="muted small"></span>
+        </div>
+      </div>
+      <div class="panel side-chart-panel">
+        <div class="chart-wrap">
+          <canvas id="side-chart"></canvas>
+          <div id="side-tooltip" class="tooltip hidden"></div>
+        </div>
+      </div>
+
+      <div id="side-stock-block" class="hidden">
+        <div class="side-head side-stock-head">
+          <h2 id="side-stock-name">--</h2>
+          <div class="side-head-right">
+            <select class="bars-select" id="side-stock-bars" title="显示K线根数">
+              <option value="30">30根</option>
+              <option value="60" selected>60根</option>
+              <option value="90">90根</option>
+              <option value="120">120根</option>
+              <option value="250">250根</option>
+            </select>
+            <span id="side-stock-meta" class="muted small"></span>
+          </div>
+        </div>
+        <div class="panel side-chart-panel">
+          <div class="chart-wrap">
+            <canvas id="side-stock-chart"></canvas>
+            <div id="side-stock-tooltip" class="tooltip hidden"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="side-merge-block" class="hidden">
+        <div class="side-head side-merge-head">
+          <h2 id="side-merge-name">--</h2>
+          <div class="side-head-right">
+            <select class="bars-select" id="side-merge-bars" title="显示K线根数">
+              <option value="30">30根</option>
+              <option value="60" selected>60根</option>
+              <option value="90">90根</option>
+              <option value="120">120根</option>
+              <option value="250">250根</option>
+            </select>
+            <span class="muted small">板块 × 个股 · 仅 K 线</span>
+          </div>
+        </div>
+        <div class="panel side-chart-panel">
+          <div class="chart-wrap side-merge-wrap">
+            <canvas id="side-merge-chart"></canvas>
+          </div>
+        </div>
+      </div>
+    </section>
+      </div>
+    </div>
+  </main>
+
+  <script src="{{ url_for('static', filename='chart.js') }}"></script>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+  {% if config.DEBUG %}
+  <script>
+    // 开发模式：保存源码后自动刷新浏览器
+    (function () {
+      let current = null;
+      async function poll() {
+        try {
+          const resp = await fetch("/__livereload", { cache: "no-store" });
+          if (!resp.ok) return;
+          const data = await resp.json();
+          if (current && data.v !== current) location.reload();
+          current = data.v;
+        } catch (e) { /* 服务重启中，下次再试 */ }
+      }
+      poll();
+      setInterval(poll, 1000);
+    })();
+  </script>
+  {% endif %}
+</body>
+</html>

@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>大盘+板块</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Cpath d='M5 23L11 16L17 19L27 7' stroke='%23d4a94e' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="top multi-top">
+    <div class="brand">
+      <h1>大盘+板块</h1>
+      <span class="sub">上证指数 · 板块 · 对照 · <a class="nav-link" href="/">首页</a> · <a class="nav-link" href="/stock">板块+个股</a> · <a class="nav-link" href="/multi">大盘+板块+个股</a></span>
+    </div>
+  </header>
+
+  <main>
+    <div class="workspace">
+      <aside class="sidebar">
+        <div class="sidebar-tabs">
+          <button type="button" class="side-tab active" data-kind="concept">概念板块</button>
+          <button type="button" class="side-tab" data-kind="industry">行业板块</button>
+        </div>
+        <div id="sidebar-body" class="sidebar-body">
+          <div class="sidebar-loading">加载中…</div>
+        </div>
+      </aside>
+
+      <div class="workspace-main">
+        <section class="multi-panel">
+          <div class="multi-head">
+            <h2>上证指数</h2>
+            <div class="multi-head-right">
+              <select class="bars-select" id="bars-index" title="显示K线根数">
+                <option value="30">30根</option>
+                <option value="60" selected>60根</option>
+                <option value="90">90根</option>
+                <option value="120">120根</option>
+                <option value="250">250根</option>
+              </select>
+              <span id="meta-index" class="muted small"></span>
+            </div>
+          </div>
+          <div class="multi-chart chart-wrap">
+            <canvas id="chart-index"></canvas>
+            <div id="tip-index" class="tooltip hidden"></div>
+          </div>
+        </section>
+
+        <section class="multi-panel">
+          <div class="multi-head">
+            <h2>板块<span id="name-board" class="multi-name"></span></h2>
+            <div class="multi-head-right">
+              <select class="bars-select" id="bars-board" title="显示K线根数">
+                <option value="30">30根</option>
+                <option value="60" selected>60根</option>
+                <option value="90">90根</option>
+                <option value="120">120根</option>
+                <option value="250">250根</option>
+              </select>
+              <span id="meta-board" class="muted small">请在左侧选择板块</span>
+            </div>
+          </div>
+          <div class="multi-chart chart-wrap">
+            <canvas id="chart-board"></canvas>
+            <div id="tip-board" class="tooltip hidden"></div>
+          </div>
+        </section>
+
+        <section class="multi-panel">
+          <div class="multi-head">
+            <h2 id="name-dual">上证指数 × 板块</h2>
+            <div class="multi-head-right">
+              <select class="bars-select" id="bars-dual" title="显示K线根数">
+                <option value="30">30根</option>
+                <option value="60" selected>60根</option>
+                <option value="90">90根</option>
+                <option value="120">120根</option>
+                <option value="250">250根</option>
+              </select>
+              <span id="meta-dual" class="muted small">仅 K 线</span>
+            </div>
+          </div>
+          <div class="multi-chart chart-wrap side-merge-wrap">
+            <canvas id="chart-dual"></canvas>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script src="{{ url_for('static', filename='chart.js') }}"></script>
+  <script src="{{ url_for('static', filename='overview.js') }}"></script>
+  {% if config.DEBUG %}
+  <script>
+    // 开发模式：保存源码后自动刷新浏览器
+    (function () {
+      let current = null;
+      async function poll() {
+        try {
+          const resp = await fetch("/__livereload", { cache: "no-store" });
+          if (!resp.ok) return;
+          const data = await resp.json();
+          if (current && data.v !== current) location.reload();
+          current = data.v;
+        } catch (e) { /* 服务重启中，下次再试 */ }
+      }
+      poll();
+      setInterval(poll, 1000);
+    })();
+  </script>
+  {% endif %}
+</body>
+</html>

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>大盘+板块+个股</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Cpath d='M5 23L11 16L17 19L27 7' stroke='%23d4a94e' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="top multi-top">
+    <div class="brand">
+      <h1>大盘+板块+个股</h1>
+      <span class="sub">上证指数 · 个股/板块 · 仅 K 线与量价 · <a class="nav-link" href="/">首页</a> · <a class="nav-link" href="/stock">板块+个股</a> · <a class="nav-link" href="/overview">大盘+板块</a></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="multi-panel" id="panel-1">
+      <div class="multi-head">
+        <h2>上证指数</h2>
+        <div class="multi-head-right">
+          <select class="bars-select" id="bars-1" title="显示K线根数">
+            <option value="30">30根</option>
+            <option value="60" selected>60根</option>
+            <option value="90">90根</option>
+            <option value="120">120根</option>
+            <option value="250">250根</option>
+          </select>
+          <span id="meta-1" class="muted small"></span>
+        </div>
+      </div>
+      <div class="multi-chart chart-wrap">
+        <canvas id="chart-1"></canvas>
+        <div id="tip-1" class="tooltip hidden"></div>
+      </div>
+    </section>
+
+    <section class="multi-panel" id="panel-2">
+      <div class="multi-head">
+        <h2>图 2<span id="name-2" class="multi-name"></span></h2>
+        <div class="multi-head-right">
+          <select class="bars-select" id="bars-2" title="显示K线根数">
+            <option value="30">30根</option>
+            <option value="60" selected>60根</option>
+            <option value="90">90根</option>
+            <option value="120">120根</option>
+            <option value="250">250根</option>
+          </select>
+          <span id="meta-2" class="muted small"></span>
+        </div>
+      </div>
+      <div class="multi-controls">
+        <select id="type-2" title="图 2 类型">
+          <option value="stock" selected>个股</option>
+          <option value="industry">行业板块</option>
+          <option value="concept">概念板块</option>
+        </select>
+        <input id="q-2" type="text" value="600519" list="boards-2"
+               placeholder="股票名称或代码" autocomplete="off">
+        <datalist id="boards-2"></datalist>
+        <button id="load-2" type="button">加载</button>
+      </div>
+      <div class="multi-chart chart-wrap">
+        <canvas id="chart-2"></canvas>
+        <div id="tip-2" class="tooltip hidden"></div>
+      </div>
+    </section>
+
+    <section class="multi-panel" id="panel-3">
+      <div class="multi-head">
+        <h2>图 3<span id="name-3" class="multi-name"></span></h2>
+        <div class="multi-head-right">
+          <select class="bars-select" id="bars-3" title="显示K线根数">
+            <option value="30">30根</option>
+            <option value="60" selected>60根</option>
+            <option value="90">90根</option>
+            <option value="120">120根</option>
+            <option value="250">250根</option>
+          </select>
+          <span id="meta-3" class="muted small"></span>
+        </div>
+      </div>
+      <div class="multi-controls">
+        <select id="type-3" title="图 3 类型">
+          <option value="stock">个股</option>
+          <option value="industry" selected>行业板块</option>
+          <option value="concept">概念板块</option>
+        </select>
+        <input id="q-3" type="text" value="半导体" list="boards-3"
+               placeholder="行业板块，如 半导体" autocomplete="off">
+        <datalist id="boards-3"></datalist>
+        <button id="load-3" type="button">加载</button>
+      </div>
+      <div class="multi-controls multi-stock-row hidden" id="stock-row-3">
+        <span class="multi-label">板块内个股</span>
+        <select id="stock-3" title="选择板块内个股"></select>
+      </div>
+      <div class="multi-chart chart-wrap">
+        <canvas id="chart-3"></canvas>
+        <div id="tip-3" class="tooltip hidden"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="{{ url_for('static', filename='chart.js') }}"></script>
+  <script src="{{ url_for('static', filename='multi.js') }}"></script>
+  {% if config.DEBUG %}
+  <script>
+    // 开发模式：保存源码后自动刷新浏览器
+    (function () {
+      let current = null;
+      async function poll() {
+        try {
+          const resp = await fetch("/__livereload", { cache: "no-store" });
+          if (!resp.ok) return;
+          const data = await resp.json();
+          if (current && data.v !== current) location.reload();
+          current = data.v;
+        } catch (e) { /* 服务重启中，下次再试 */ }
+      }
+      poll();
+      setInterval(poll, 1000);
+    })();
+  </script>
+  {% endif %}
+</body>
+</html>

@@ -1,0 +1,204 @@
+/* 指数看盘：上证量价 + 板块量价 + 上证×板块对照 */
+(function () {
+  "use strict";
+
+  const $ = (sel) => document.querySelector(sel);
+  const VOL_INDEX = { scale: 1e8, unit: "亿手" };
+  const VOL_BOARD = { scale: 1e8, unit: "亿股" };
+
+  const indexChart = createKlineChart(
+    $("#chart-index"), $("#chart-index").closest(".chart-wrap"), $("#tip-index"), VOL_INDEX);
+  const boardChart = createKlineChart(
+    $("#chart-board"), $("#chart-board").closest(".chart-wrap"), $("#tip-board"), VOL_BOARD);
+  const dualChart = createDualKlineChart(
+    $("#chart-dual"), $("#chart-dual").closest(".chart-wrap"));
+
+  let kind = "concept";
+  let boardName = "";
+  let indexSeries = [];
+  let boardSeries = [];
+  let boardToken = 0;
+  let boardsToken = 0;
+  let boards = [];
+
+  function num(v, digits = 2) {
+    if (v === null || v === undefined || Number.isNaN(v)) return "--";
+    return Number(v).toFixed(digits);
+  }
+
+  function sign(v, digits = 2, suffix = "") {
+    if (v === null || v === undefined || Number.isNaN(v)) return "--";
+    return (v > 0 ? "+" : "") + Number(v).toFixed(digits) + suffix;
+  }
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+
+  async function getJSON(url) {
+    const resp = await fetch(url);
+    try {
+      return await resp.json();
+    } catch (e) {
+      throw new Error("服务返回异常（HTTP " + resp.status + "）");
+    }
+  }
+
+  function applyIndexBars() {
+    const bars = parseInt($("#bars-index").value, 10) || 60;
+    indexChart.setData(indexSeries, Object.assign({}, VOL_INDEX, { bars }));
+  }
+
+  function applyBoardBars() {
+    const bars = parseInt($("#bars-board").value, 10) || 60;
+    boardChart.setData(boardSeries, Object.assign({}, VOL_BOARD, { bars }));
+  }
+
+  function updateDual() {
+    if (!indexSeries.length || !boardSeries.length) {
+      $("#name-dual").textContent = "上证指数 × 板块";
+      $("#meta-dual").textContent = boardName ? "板块暂无K线" : "仅 K 线";
+      dualChart.setData(null);
+      return;
+    }
+    $("#name-dual").textContent = "上证指数 × " + boardName;
+    $("#meta-dual").textContent = "仅 K 线";
+    dualChart.setData({
+      top: indexSeries,
+      bottom: boardSeries,
+      topLabel: "上证指数",
+      bottomLabel: boardName,
+      limit: parseInt($("#bars-dual").value, 10) || 60,
+    });
+  }
+
+  async function loadIndex() {
+    const meta = $("#meta-index");
+    meta.textContent = "加载中…";
+    try {
+      const d = await getJSON("/api/index_analysis?bars=250");
+      if (!d.ok) throw new Error(d.error || "加载失败");
+      indexSeries = d.series || [];
+      const q = d.quote || {};
+      meta.textContent = q.price != null
+        ? num(q.price) + " " + sign(q.pct, 2, "%")
+        : "上证指数";
+      applyIndexBars();
+      updateDual();
+    } catch (err) {
+      meta.textContent = "加载失败：" + err.message;
+    }
+  }
+
+  function renderBoards() {
+    const body = $("#sidebar-body");
+    clear(body);
+    body.append(el("div", "side-title",
+      (kind === "industry" ? "行业板块" : "概念板块") + "（" + boards.length + "）"));
+    if (!boards.length) {
+      body.append(el("div", "sidebar-empty", "没有板块数据"));
+      return;
+    }
+    for (const board of boards) {
+      const item = el("button", "board-item");
+      item.type = "button";
+      item.dataset.name = board.name;
+      if (board.name === boardName) item.classList.add("active");
+      item.append(el("span", "", board.name));
+      if (board.count != null) {
+        item.append(el("span", "board-count", board.count + "只"));
+      }
+      item.addEventListener("click", () => selectBoard(board.name));
+      body.append(item);
+    }
+  }
+
+  function markActiveBoard(name) {
+    for (const item of document.querySelectorAll("#sidebar-body .board-item")) {
+      item.classList.toggle("active", item.dataset.name === name);
+    }
+  }
+
+  async function loadBoards() {
+    const token = ++boardsToken;
+    const body = $("#sidebar-body");
+    clear(body);
+    body.append(el("div", "sidebar-loading", "加载中…"));
+    try {
+      const d = await getJSON("/api/sectors?kind=" + encodeURIComponent(kind));
+      if (token !== boardsToken) return;
+      if (!d.ok) throw new Error(d.error || "加载失败");
+      boards = d.boards || [];
+      renderBoards();
+    } catch (err) {
+      if (token !== boardsToken) return;
+      clear(body);
+      body.append(el("div", "sidebar-empty", "加载失败：" + err.message));
+    }
+  }
+
+  async function selectBoard(name) {
+    const token = ++boardToken;
+    boardName = name;
+    markActiveBoard(name);
+    $("#name-board").textContent = name;
+    $("#meta-board").textContent = "加载中…";
+    boardSeries = [];
+    boardChart.setData([]);
+    updateDual();
+    try {
+      const d = await getJSON(
+        "/api/sector_index?kind=" + encodeURIComponent(kind) +
+        "&name=" + encodeURIComponent(name) + "&bars=250");
+      if (token !== boardToken) return;
+      if (!d.ok) throw new Error(d.error || "加载失败");
+      $("#name-board").textContent = d.board || name;
+      boardSeries = d.series || [];
+      if (!boardSeries.length) {
+        $("#meta-board").textContent = d.note || "暂无K线数据";
+        updateDual();
+        return;
+      }
+      const label = d.label || "板块指数";
+      const last = boardSeries[boardSeries.length - 1];
+      const pct = last && last.pct != null ? " · " + sign(last.pct, 2, "%") : "";
+      $("#meta-board").textContent = label + pct;
+      applyBoardBars();
+      updateDual();
+    } catch (err) {
+      if (token === boardToken) {
+        $("#meta-board").textContent = "加载失败：" + err.message;
+        updateDual();
+      }
+    }
+  }
+
+  $("#bars-index").addEventListener("change", applyIndexBars);
+  $("#bars-board").addEventListener("change", applyBoardBars);
+  $("#bars-dual").addEventListener("change", updateDual);
+
+  document.querySelectorAll(".side-tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      if (tab.dataset.kind === kind) return;
+      kind = tab.dataset.kind;
+      document.querySelectorAll(".side-tab").forEach(
+        (t) => t.classList.toggle("active", t === tab));
+      boardName = "";
+      boardSeries = [];
+      ++boardToken;
+      $("#name-board").textContent = "";
+      $("#meta-board").textContent = "请在左侧选择板块";
+      boardChart.setData([]);
+      updateDual();
+      loadBoards();
+    });
+  });
+
+  loadBoards();
+  loadIndex();
+})();

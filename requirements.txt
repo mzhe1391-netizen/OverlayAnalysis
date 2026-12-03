@@ -1,0 +1,8 @@
+flask>=3.0
+requests>=2.28
+# 数据源（cn-stock-data 技能依赖，若未安装）
+akshare
+py-mini-racer>=0.6.0
+efinance
+adata
+pysnowball
