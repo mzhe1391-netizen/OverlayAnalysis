@@ -1,11 +1,12 @@
 # 量价看盘
 
 本地 A 股量价分析小站：输入 6 位股票代码，拉取实时报价、日 K 线和量价指标。
+主要涉及的是 大盘 板块 个股 之间的叠加
 
 ## 运行
 
 ```bash
-cd C:\Users\30324\stock_web
+cd ~\stock_web
 python app.py
 ```
 
