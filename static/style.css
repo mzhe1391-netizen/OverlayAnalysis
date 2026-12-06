@@ -612,7 +612,7 @@ tbody tr:hover { background: rgba(255, 255, 255, .02); }
 
 .home-nav {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 16px;
   margin-top: 44px;
 }
@@ -985,4 +985,74 @@ tbody tr:hover { background: rgba(255, 255, 255, .02); }
   .chart-timeline { gap: 5px; padding: 0 8px; }
   .timeline-date { font-size: 10px; }
   .timeline-range { min-width: 30px; }
+}
+
+/* ---------- 相对强弱列表（大盘+板块 / 板块+个股 右侧） ---------- */
+.strength-panel { margin-top: 0; margin-bottom: 18px; }
+
+.strength-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.strength-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: 14px;
+  align-items: center;
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  text-align: left;
+  transition: border-color .15s;
+}
+
+.strength-row:hover { border-color: var(--accent); }
+
+.strength-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.strength-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.strength-sub { color: var(--muted); font-size: 11px; white-space: nowrap; }
+
+.strength-metric {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.strength-metric.up { color: var(--up); }
+.strength-metric.down { color: var(--down); }
+
+.strength-empty {
+  padding: 14px 16px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+@media (max-width: 640px) {
+  .strength-row { grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; }
+  .strength-row .strength-metric:nth-of-type(3) { display: none; }
 }

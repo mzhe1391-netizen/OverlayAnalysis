@@ -124,6 +124,68 @@
     }
   }
 
+  function renderStrongSectors(d) {
+    const body = $("#strong-sectors");
+    const meta = $("#strong-sector-meta");
+    clear(body);
+    const strong = d.strong || [];
+    meta.textContent = "20日超额 > 0 · " + strong.length + " 个"
+      + (d.asof ? " · 信号日 " + d.asof : "");
+    if (!strong.length) {
+      body.append(el("div", "strength-empty", "当前没有强于大盘的行业板块"));
+      return;
+    }
+    for (const s of strong) {
+      const row = el("button", "strength-row");
+      row.type = "button";
+      const main = el("span", "strength-main");
+      main.append(el("span", "strength-name", s.name));
+      if (s.count != null) main.append(el("span", "strength-sub", s.count + "只"));
+      row.append(main);
+      row.append(el("span", "strength-metric " + (s.excess20 >= 0 ? "up" : "down"),
+        "20日 " + sign(s.excess20 * 100, 1, "%")));
+      row.append(el("span", "strength-metric " + ((s.excess60 || 0) >= 0 ? "up" : "down"),
+        s.excess60 == null ? "60日 --" : "60日 " + sign(s.excess60 * 100, 1, "%")));
+      row.append(el("span", "strength-metric " + ((s.pct || 0) >= 0 ? "up" : "down"),
+        "今日 " + sign(s.pct, 2, "%")));
+      row.addEventListener("click", () => openStrongSector(s.name));
+      body.append(row);
+    }
+  }
+
+  async function loadStrongSectors() {
+    const body = $("#strong-sectors");
+    const meta = $("#strong-sector-meta");
+    try {
+      const d = await getJSON("/api/industry_strength");
+      if (!d.ok) throw new Error(d.error || "加载失败");
+      renderStrongSectors(d);
+    } catch (err) {
+      clear(body);
+      body.append(el("div", "strength-empty", "加载失败：" + err.message));
+      meta.textContent = "";
+    }
+  }
+
+  async function openStrongSector(name) {
+    if (kind !== "industry") await setKind("industry");
+    selectBoard(name);
+  }
+
+  function setKind(newKind) {
+    kind = newKind;
+    document.querySelectorAll(".side-tab").forEach(
+      (t) => t.classList.toggle("active", t.dataset.kind === newKind));
+    boardName = "";
+    boardSeries = [];
+    ++boardToken;
+    $("#name-board").textContent = "";
+    $("#meta-board").textContent = "请在左侧选择板块";
+    boardChart.setData([]);
+    updateDual();
+    return loadBoards();
+  }
+
   async function loadBoards() {
     const token = ++boardsToken;
     const body = $("#sidebar-body");
@@ -185,20 +247,11 @@
   document.querySelectorAll(".side-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
       if (tab.dataset.kind === kind) return;
-      kind = tab.dataset.kind;
-      document.querySelectorAll(".side-tab").forEach(
-        (t) => t.classList.toggle("active", t === tab));
-      boardName = "";
-      boardSeries = [];
-      ++boardToken;
-      $("#name-board").textContent = "";
-      $("#meta-board").textContent = "请在左侧选择板块";
-      boardChart.setData([]);
-      updateDual();
-      loadBoards();
+      setKind(tab.dataset.kind);
     });
   });
 
+  loadStrongSectors();
   loadBoards();
   loadIndex();
 })();

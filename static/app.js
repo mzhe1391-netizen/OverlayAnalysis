@@ -63,6 +63,10 @@
     mergeCanvas: $("#side-merge-chart"),
     mergeWrap: document.querySelector("#side-merge-block .chart-wrap"),
     mergeBars: $("#side-merge-bars"),
+    strongPanel: $("#strong-stocks-panel"),
+    strongTitle: $("#strong-stocks-title"),
+    strongMeta: $("#strong-stocks-meta"),
+    strongBody: $("#strong-stocks-body"),
   };
   let sideKind = "concept";
   let sideBoards = [];
@@ -474,7 +478,60 @@
     }
   }
 
+  function hideStrongStocks() {
+    sideEls.strongPanel.classList.add("hidden");
+    clear(sideEls.strongBody);
+  }
+
+  async function loadStrongStocks(name) {
+    sideEls.strongPanel.classList.remove("hidden");
+    sideEls.strongTitle.textContent = name + " · 强于板块的个股";
+    sideEls.strongMeta.textContent = "计算中…（个股20日收益 − 板块20日收益 > 0）";
+    clear(sideEls.strongBody);
+    sideEls.strongBody.append(el("div", "sidebar-loading", "计算中…"));
+    try {
+      const d = await getSideJSON(
+        "/api/sector_relative_stocks?kind=" + encodeURIComponent(sideKind) +
+        "&name=" + encodeURIComponent(name));
+      if (!d.ok) throw new Error(d.error || "加载失败");
+      renderStrongStocks(d.board || name, d);
+    } catch (err) {
+      sideEls.strongMeta.textContent = "";
+      clear(sideEls.strongBody);
+      sideEls.strongBody.append(el("div", "strength-empty", "加载失败：" + err.message));
+    }
+  }
+
+  function renderStrongStocks(name, d) {
+    clear(sideEls.strongBody);
+    const strong = d.strong || [];
+    sideEls.strongTitle.textContent = name + " · 强于板块的个股";
+    sideEls.strongMeta.textContent = d.criterion + " · 已计算 "
+      + (d.computed == null ? "-" : d.computed) + " 只"
+      + (d.note ? " · " + d.note : "");
+    if (!strong.length) {
+      sideEls.strongBody.append(el("div", "strength-empty", "当前没有强于板块的个股"));
+      return;
+    }
+    for (const s of strong) {
+      const row = el("button", "strength-row");
+      row.type = "button";
+      const main = el("span", "strength-main");
+      main.append(el("span", "strength-name", s.name || s.code));
+      main.append(el("span", "strength-sub", s.code));
+      row.append(main);
+      row.append(el("span", "strength-metric", num(s.price)));
+      row.append(el("span", "strength-metric " + direction(s.pct),
+        sign(s.pct, 2, "%")));
+      row.append(el("span", "strength-metric up",
+        "20日 " + sign(s.excess20 * 100, 1, "%")));
+      row.addEventListener("click", () => selectSideStock(s.code));
+      sideEls.strongBody.append(row);
+    }
+  }
+
   function renderSideBoards() {
+    hideStrongStocks();
     clear(sideEls.body);
     sideEls.body.append(el("div", "side-title",
       (sideKind === "industry" ? "行业板块" : "概念板块") + "（" + sideBoards.length + "）"));
@@ -547,6 +604,7 @@
 
   async function selectSideBoard(name, openStocks) {
     const changed = name !== sideBoardName;
+    if (changed) hideStrongStocks();
     sideBoardName = name;
     sideStockCode = null;
     hideSideStock();
@@ -597,6 +655,7 @@
         "&name=" + encodeURIComponent(name));
       if (!d.ok) throw new Error(d.error || "加载失败");
       renderSideStocks(d.board || { name }, d.stocks || []);
+      loadStrongStocks(name);
     } catch (err) {
       sidebarEmpty("加载失败：" + err.message);
     }
@@ -691,6 +750,7 @@
       sideBoardName = null;
       sideStockCode = null;
       hideSideStock();
+      hideStrongStocks();
       hide(sideEls.view);
       hide(els.result);
       hide(els.sectorResult);

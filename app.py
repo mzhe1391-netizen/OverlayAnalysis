@@ -1273,5 +1273,204 @@ def api_sector_index():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
+# ================= 相对强弱：行业 vs 大盘 / 个股 vs 板块 =================
+
+def _index_rows(count=260):
+    """上证指数日线（腾讯 → 新浪）。"""
+    try:
+        return fetch_kline_tencent_symbol("sh000001", "000001", count=count)
+    except Exception:
+        return fetch_kline_sina_symbol("sh000001", "000001", count=count)
+
+
+def _series_excess(rows, base_rows, n):
+    """rows 的 n 日收益 − base_rows 的 n 日收益（按共同交易日对齐）。"""
+    base = {r.get("date"): r.get("close") for r in base_rows
+            if r.get("close") is not None}
+    pairs = [(r.get("date"), r.get("close"), base.get(r.get("date")))
+             for r in rows
+             if r.get("close") is not None and base.get(r.get("date")) is not None]
+    if len(pairs) <= n:
+        return None
+    pairs = pairs[-n - 1:]
+    _, c0, b0 = pairs[0]
+    _, c1, b1 = pairs[-1]
+    if not c0 or not b0 or not c1 or not b1:
+        return None
+    return (c1 / c0 - 1) - (b1 / b0 - 1)
+
+
+_industry_strength_cache = {"ts": 0, "data": None}
+_industry_strength_lock = threading.Lock()
+
+
+@app.route("/api/industry_strength")
+def api_industry_strength():
+    """申万一级行业 vs 上证：20 日 / 60 日超额。"""
+    now = time.time()
+    cached = _industry_strength_cache
+    if cached["data"] and now - cached["ts"] < 600:
+        return jsonify(cached["data"])
+
+    with _industry_strength_lock:
+        cached = _industry_strength_cache
+        if cached["data"] and now - cached["ts"] < 600:
+            return jsonify(cached["data"])
+        try:
+            bench = _index_rows(260)
+            if len(bench) < 62:
+                raise RuntimeError("上证指数K线不足")
+            boards = [b for b in get_boards("industry")
+                      if b.get("source") == "sw" and b.get("level") == "一级行业"]
+            if not boards:
+                raise RuntimeError("申万一级行业列表不可用")
+
+            def job(board):
+                try:
+                    series = fetch_sw_index(board)
+                    if len(series) < 22:
+                        return None
+                    return {
+                        "name": board["name"],
+                        "code": board.get("node"),
+                        "count": board.get("count"),
+                        "pct": series[-1].get("pct"),
+                        "excess20": _series_excess(series, bench, 20),
+                        "excess60": _series_excess(series, bench, 60),
+                    }
+                except Exception:
+                    return None
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                items = [x for x in pool.map(job, boards)
+                         if x and x.get("excess20") is not None]
+            items.sort(key=lambda x: x["excess20"], reverse=True)
+            strong = [x for x in items if x["excess20"] > 0]
+            bench_pct = None
+            if len(bench) >= 2 and bench[-2].get("close"):
+                bench_pct = round((bench[-1]["close"] / bench[-2]["close"] - 1) * 100, 2)
+            data = {
+                "ok": True,
+                "asof": bench[-1].get("date"),
+                "bench": {"close": bench[-1]["close"], "pct": bench_pct},
+                "sectors": items,
+                "strong": strong,
+                "strong_count": len(strong),
+                "criterion": "20日收益 − 上证20日收益 > 0",
+            }
+            _industry_strength_cache.update(ts=now, data=data)
+            return jsonify(data)
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+def _board_index_series(board, kind):
+    """板块指数序列：申万官方 → 同花顺 → 成分股等权合成。"""
+    source = board.get("source")
+    if source == "sw":
+        try:
+            return fetch_sw_index(board), "申万官方指数", False
+        except Exception:
+            pass
+    elif source == "ths":
+        try:
+            return fetch_ths_index(board), "同花顺板块指数", False
+        except Exception:
+            pass
+    else:
+        matched = _match_ths_concept(board["name"]) if kind == "concept" else None
+        if matched:
+            try:
+                return fetch_ths_index(matched), "同花顺概念指数（同名）", False
+            except Exception:
+                pass
+    series = get_synthetic_index(board, fetch_board_stocks(board))
+    return series, "成分股等权指数（合成）", True
+
+
+_stock_strength_cache = {}   # "kind:name" -> (timestamp, data)
+_stock_strength_lock = threading.Lock()
+_STOCK_STRENGTH_LIMIT = 80
+
+
+@app.route("/api/sector_relative_stocks")
+def api_sector_relative_stocks():
+    """板块成分股 vs 板块指数：只返回 20 日收益跑赢板块的个股。"""
+    kind = request.args.get("kind", "industry")
+    name = (request.args.get("name") or "").strip()
+    if kind not in ("industry", "concept"):
+        return jsonify({"ok": False, "error": "kind 参数错误"}), 400
+    if not name:
+        return jsonify({"ok": False, "error": "请输入板块名称"}), 400
+    try:
+        board, _ = _find_board(kind, name)
+        if board is None:
+            return jsonify({"ok": False,
+                            "error": "没有找到板块「{}」".format(name)}), 404
+
+        key = kind + ":" + board["name"]
+        now = time.time()
+        cached = _stock_strength_cache.get(key)
+        if cached and now - cached[0] < 600:
+            return jsonify(cached[1])
+
+        with _stock_strength_lock:
+            cached = _stock_strength_cache.get(key)
+            if cached and now - cached[0] < 600:
+                return jsonify(cached[1])
+
+            series, label, synthetic = _board_index_series(board, kind)
+            if not series or len(series) < 22:
+                data = {"ok": True, "board": board["name"], "label": label,
+                        "strong": [], "computed": 0,
+                        "note": "板块K线不足，无法比较"}
+            else:
+                stocks = fetch_board_stocks(board)
+                total = len(stocks)
+                picks = sorted(stocks, key=lambda s: s.get("amount") or 0,
+                               reverse=True)[:_STOCK_STRENGTH_LIMIT]
+
+                def job(stock):
+                    rows = []
+                    try:
+                        rows = fetch_kline_tencent(stock["code"], count=45)
+                    except Exception:
+                        try:
+                            rows = fetch_kline_sina(stock["code"], count=45)
+                        except Exception:
+                            return None
+                    e20 = _series_excess(rows, series, 20)
+                    if e20 is None:
+                        return None
+                    return {
+                        "code": stock["code"],
+                        "name": stock.get("name"),
+                        "price": stock.get("price"),
+                        "pct": stock.get("pct"),
+                        "amount": stock.get("amount"),
+                        "excess20": e20,
+                    }
+
+                with ThreadPoolExecutor(max_workers=10) as pool:
+                    results = [x for x in pool.map(job, picks) if x]
+                strong = [x for x in results if x["excess20"] > 0]
+                strong.sort(key=lambda x: x["excess20"], reverse=True)
+                data = {
+                    "ok": True,
+                    "board": board["name"],
+                    "label": label,
+                    "synthetic": synthetic,
+                    "computed": len(results),
+                    "strong": strong,
+                    "criterion": "个股20日收益 − 板块20日收益 > 0",
+                    "note": ("板块共 {} 只，按成交额取前 {} 只计算".format(total, len(picks))
+                             if total > len(picks) else ""),
+                }
+            _stock_strength_cache[key] = (now, data)
+            return jsonify(data)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=5000, debug=True)
