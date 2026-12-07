@@ -497,7 +497,7 @@ def _get_sw_boards():
 
 
 def get_boards(kind):
-    """行业用申万（官方指数、成分股完整），概念用新浪（成分股完整）。"""
+    """行业和概念都用新浪（分类与成分股一致）；行业在新浪不可用时回退申万。"""
     cached = _board_cache.get(kind)
     if cached and time.time() - cached[0] < 600:
         return cached[1]
@@ -508,10 +508,10 @@ def get_boards(kind):
             return cached[1]
         if kind == "industry":
             try:
-                boards = _get_sw_boards()
-            except Exception:
-                # 申万不可用时退回新浪行业，保证成分股仍然完整
                 boards = _get_sina_boards(kind)
+            except Exception:
+                # 新浪不可用时回退申万，保证页面可用
+                boards = _get_sw_boards()
         else:
             boards = _get_sina_boards(kind)
         _board_cache[kind] = (time.time(), boards)
@@ -850,13 +850,14 @@ def _build_synthetic_index(stocks, limit=120, bars=260):
     return out[-bars:]
 
 
-def get_synthetic_index(board, stocks):
-    key = "synthetic:" + str(board.get("kind", "")) + ":" + board["name"]
+def get_synthetic_index(board, stocks, limit=80, ttl=600):
+    key = ("synthetic:" + str(board.get("kind", "")) + ":"
+           + board["name"] + ":" + str(limit))
     now = time.time()
     cached = _sector_index_cache.get(key)
-    if cached and now - cached[0] < 600:
+    if cached and now - cached[0] < ttl:
         return cached[1]
-    series = _build_synthetic_index(stocks)
+    series = _build_synthetic_index(stocks, limit=limit)
     _sector_index_cache[key] = (now, series)
     return series
 
@@ -1232,7 +1233,9 @@ def api_sector_index():
         if raw_series is None:
             # 官方指数缺失时，用板块成分股合成等权指数兜底
             try:
-                raw_series = get_synthetic_index(board, fetch_board_stocks(board))
+                raw_series = get_synthetic_index(
+                    board, fetch_board_stocks(board),
+                    limit=30 if kind == "industry" else 100, ttl=21600)
                 label = "成分股等权指数（合成）"
                 synthetic = True
             except Exception as exc:
@@ -1306,44 +1309,60 @@ _industry_strength_lock = threading.Lock()
 
 @app.route("/api/industry_strength")
 def api_industry_strength():
-    """申万一级行业 vs 上证：20 日 / 60 日超额。"""
+    """新浪行业 vs 上证：用成分股样本估算 20日/60日超额（缓存 6 小时）。"""
     now = time.time()
     cached = _industry_strength_cache
-    if cached["data"] and now - cached["ts"] < 600:
+    if cached["data"] and now - cached["ts"] < 21600:
         return jsonify(cached["data"])
 
     with _industry_strength_lock:
         cached = _industry_strength_cache
-        if cached["data"] and now - cached["ts"] < 600:
+        if cached["data"] and now - cached["ts"] < 21600:
             return jsonify(cached["data"])
         try:
             bench = _index_rows(260)
             if len(bench) < 62:
                 raise RuntimeError("上证指数K线不足")
-            boards = [b for b in get_boards("industry")
-                      if b.get("source") == "sw" and b.get("level") == "一级行业"]
+            boards = get_boards("industry")
             if not boards:
-                raise RuntimeError("申万一级行业列表不可用")
+                raise RuntimeError("新浪行业列表不可用")
+
+            def stock_excess(code):
+                try:
+                    rows = fetch_kline_tencent(code, count=90)
+                except Exception:
+                    try:
+                        rows = fetch_kline_sina(code, count=90)
+                    except Exception:
+                        return None
+                return (_series_excess(rows, bench, 20),
+                        _series_excess(rows, bench, 60))
 
             def job(board):
                 try:
-                    series = fetch_sw_index(board)
-                    if len(series) < 22:
+                    stocks = fetch_sector_stocks(
+                        board["node"], board.get("count") or 0)
+                    picks = sorted(stocks, key=lambda s: s.get("amount") or 0,
+                                   reverse=True)[:8]
+                    vals = [x for x in (stock_excess(s["code"]) for s in picks) if x]
+                    e20 = [x[0] for x in vals if x[0] is not None]
+                    e60 = [x[1] for x in vals if x[1] is not None]
+                    if not e20:
                         return None
                     return {
                         "name": board["name"],
                         "code": board.get("node"),
                         "count": board.get("count"),
-                        "pct": series[-1].get("pct"),
-                        "excess20": _series_excess(series, bench, 20),
-                        "excess60": _series_excess(series, bench, 60),
+                        "pct": board.get("pct"),
+                        "excess20": sum(e20) / len(e20),
+                        "excess60": (sum(e60) / len(e60)) if e60 else None,
+                        "sampled": len(e20),
                     }
                 except Exception:
                     return None
 
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                items = [x for x in pool.map(job, boards)
-                         if x and x.get("excess20") is not None]
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                items = [x for x in pool.map(job, boards) if x]
             items.sort(key=lambda x: x["excess20"], reverse=True)
             strong = [x for x in items if x["excess20"] > 0]
             bench_pct = None
@@ -1356,7 +1375,9 @@ def api_industry_strength():
                 "sectors": items,
                 "strong": strong,
                 "strong_count": len(strong),
-                "criterion": "20日收益 − 上证20日收益 > 0",
+                "source": "sina",
+                "criterion": "成分股样本20日平均超额 > 0",
+                "note": "新浪行业·按成交额前8只成分股等权估算，缓存6小时",
             }
             _industry_strength_cache.update(ts=now, data=data)
             return jsonify(data)
@@ -1384,7 +1405,9 @@ def _board_index_series(board, kind):
                 return fetch_ths_index(matched), "同花顺概念指数（同名）", False
             except Exception:
                 pass
-    series = get_synthetic_index(board, fetch_board_stocks(board))
+    series = get_synthetic_index(
+        board, fetch_board_stocks(board),
+        limit=30 if kind == "industry" else 80, ttl=21600)
     return series, "成分股等权指数（合成）", True
 
 

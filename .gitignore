@@ -2,3 +2,4 @@
 *.png
 *.txt
 __pycache__/
+*.log
