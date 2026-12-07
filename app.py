@@ -1303,50 +1303,72 @@ def _series_excess(rows, base_rows, n):
     return (c1 / c0 - 1) - (b1 / b0 - 1)
 
 
-_industry_strength_cache = {"ts": 0, "data": None}
+_industry_strength_cache = {}   # kind -> {"ts": ..., "data": ...}
+_strength_kline_cache = {}      # code -> (timestamp, rows)
+_strength_kline_lock = threading.Lock()
 _industry_strength_lock = threading.Lock()
 
 
 @app.route("/api/industry_strength")
 def api_industry_strength():
-    """新浪行业 vs 上证：用成分股样本估算 20日/60日超额（缓存 6 小时）。"""
+    """行业/概念板块 vs 上证：用成分股样本估算 20日/60日超额（缓存 6 小时）。"""
+    kind = request.args.get("kind", "industry")
+    if kind not in ("industry", "concept"):
+        return jsonify({"ok": False, "error": "kind 参数错误"}), 400
     now = time.time()
-    cached = _industry_strength_cache
-    if cached["data"] and now - cached["ts"] < 21600:
+    cached = _industry_strength_cache.get(kind)
+    if cached and now - cached["ts"] < 21600:
         return jsonify(cached["data"])
 
     with _industry_strength_lock:
-        cached = _industry_strength_cache
-        if cached["data"] and now - cached["ts"] < 21600:
+        cached = _industry_strength_cache.get(kind)
+        if cached and now - cached["ts"] < 21600:
             return jsonify(cached["data"])
         try:
             bench = _index_rows(260)
             if len(bench) < 62:
                 raise RuntimeError("上证指数K线不足")
-            boards = get_boards("industry")
+            boards = get_boards(kind)
             if not boards:
-                raise RuntimeError("新浪行业列表不可用")
+                raise RuntimeError("板块列表不可用")
+            picks_n = 8 if kind == "industry" else 6
 
-            def stock_excess(code):
+            def stock_rows(code):
+                ts = time.time()
+                with _strength_kline_lock:
+                    hit = _strength_kline_cache.get(code)
+                if hit and ts - hit[0] < 21600:
+                    return hit[1]
+                rows = None
                 try:
                     rows = fetch_kline_tencent(code, count=90)
                 except Exception:
                     try:
                         rows = fetch_kline_sina(code, count=90)
                     except Exception:
-                        return None
-                return (_series_excess(rows, bench, 20),
-                        _series_excess(rows, bench, 60))
+                        rows = None
+                if rows:
+                    with _strength_kline_lock:
+                        _strength_kline_cache[code] = (ts, rows)
+                return rows
 
             def job(board):
                 try:
                     stocks = fetch_sector_stocks(
                         board["node"], board.get("count") or 0)
                     picks = sorted(stocks, key=lambda s: s.get("amount") or 0,
-                                   reverse=True)[:8]
-                    vals = [x for x in (stock_excess(s["code"]) for s in picks) if x]
-                    e20 = [x[0] for x in vals if x[0] is not None]
-                    e60 = [x[1] for x in vals if x[1] is not None]
+                                   reverse=True)[:picks_n]
+                    e20, e60 = [], []
+                    for s in picks:
+                        rows = stock_rows(s["code"])
+                        if not rows:
+                            continue
+                        v20 = _series_excess(rows, bench, 20)
+                        v60 = _series_excess(rows, bench, 60)
+                        if v20 is not None:
+                            e20.append(v20)
+                        if v60 is not None:
+                            e60.append(v60)
                     if not e20:
                         return None
                     return {
@@ -1361,15 +1383,18 @@ def api_industry_strength():
                 except Exception:
                     return None
 
-            with ThreadPoolExecutor(max_workers=8) as pool:
+            workers = 10 if kind == "concept" else 8
+            with ThreadPoolExecutor(max_workers=workers) as pool:
                 items = [x for x in pool.map(job, boards) if x]
             items.sort(key=lambda x: x["excess20"], reverse=True)
             strong = [x for x in items if x["excess20"] > 0]
             bench_pct = None
             if len(bench) >= 2 and bench[-2].get("close"):
                 bench_pct = round((bench[-1]["close"] / bench[-2]["close"] - 1) * 100, 2)
+            label = "行业板块" if kind == "industry" else "概念板块"
             data = {
                 "ok": True,
+                "kind": kind,
                 "asof": bench[-1].get("date"),
                 "bench": {"close": bench[-1]["close"], "pct": bench_pct},
                 "sectors": items,
@@ -1377,9 +1402,9 @@ def api_industry_strength():
                 "strong_count": len(strong),
                 "source": "sina",
                 "criterion": "成分股样本20日平均超额 > 0",
-                "note": "新浪行业·按成交额前8只成分股等权估算，缓存6小时",
+                "note": "新浪" + label + "·按成交额前" + str(picks_n) + "只成分股等权估算，缓存6小时",
             }
-            _industry_strength_cache.update(ts=now, data=data)
+            _industry_strength_cache[kind] = {"ts": now, "data": data}
             return jsonify(data)
         except Exception as exc:  # noqa: BLE001
             return jsonify({"ok": False, "error": str(exc)}), 500

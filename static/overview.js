@@ -19,6 +19,7 @@
   let boardSeries = [];
   let boardToken = 0;
   let boardsToken = 0;
+  let strengthToken = 0;
   let boards = [];
 
   function num(v, digits = 2) {
@@ -39,6 +40,10 @@
   }
 
   function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+
+  function kindLabel() {
+    return kind === "industry" ? "行业板块" : "概念板块";
+  }
 
   async function getJSON(url) {
     const resp = await fetch(url);
@@ -132,7 +137,7 @@
     meta.textContent = "20日超额 > 0 · " + strong.length + " 个"
       + (d.asof ? " · 信号日 " + d.asof : "");
     if (!strong.length) {
-      body.append(el("div", "strength-empty", "当前没有强于大盘的行业板块"));
+      body.append(el("div", "strength-empty", "当前没有强于大盘的" + kindLabel()));
       return;
     }
     for (const s of strong) {
@@ -154,21 +159,28 @@
   }
 
   async function loadStrongSectors() {
+    const token = ++strengthToken;
     const body = $("#strong-sectors");
     const meta = $("#strong-sector-meta");
+    $("#strong-sector-title").textContent = "强于大盘的" + kindLabel();
+    meta.textContent = "加载中…";
+    clear(body);
+    body.append(el("div", "sidebar-loading", "加载中…"));
     try {
-      const d = await getJSON("/api/industry_strength");
+      const d = await getJSON(
+        "/api/industry_strength?kind=" + encodeURIComponent(kind));
+      if (token !== strengthToken) return;
       if (!d.ok) throw new Error(d.error || "加载失败");
       renderStrongSectors(d);
     } catch (err) {
+      if (token !== strengthToken) return;
       clear(body);
       body.append(el("div", "strength-empty", "加载失败：" + err.message));
       meta.textContent = "";
     }
   }
 
-  async function openStrongSector(name) {
-    if (kind !== "industry") await setKind("industry");
+  function openStrongSector(name) {
     selectBoard(name);
   }
 
@@ -183,7 +195,7 @@
     $("#meta-board").textContent = "请在左侧选择板块";
     boardChart.setData([]);
     updateDual();
-    return loadBoards();
+    return Promise.all([loadBoards(), loadStrongSectors()]);
   }
 
   async function loadBoards() {
