@@ -167,7 +167,11 @@
     <section id="strong-stocks-panel" class="panel strength-panel hidden">
       <div class="panel-head">
         <h2 id="strong-stocks-title">强于板块的个股</h2>
-        <span id="strong-stocks-meta" class="muted small">个股20日收益 − 板块20日收益 &gt; 0</span>
+        <div class="multi-head-right">
+          <input type="date" id="strong-stocks-start" class="date-input" title="起始日期（留空=20日）">
+          <input type="date" id="strong-stocks-end" class="date-input" title="结束日期（留空=最新）">
+          <span id="strong-stocks-meta" class="muted small">个股20日收益 − 板块20日收益 &gt; 0</span>
+        </div>
       </div>
       <div id="strong-stocks-body" class="strength-list"></div>
     </section>

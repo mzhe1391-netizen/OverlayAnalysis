@@ -840,6 +840,17 @@ tbody tr:hover { background: rgba(255, 255, 255, .02); }
   gap: 10px;
 }
 
+.date-input {
+  height: 30px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12px;
+  color-scheme: dark;
+}
+
 .bars-select {
   height: 30px;
   padding: 0 6px;

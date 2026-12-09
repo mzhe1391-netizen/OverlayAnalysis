@@ -134,8 +134,16 @@
     const meta = $("#strong-sector-meta");
     clear(body);
     const strong = d.strong || [];
-    meta.textContent = "20日超额 > 0 · " + strong.length + " 个"
-      + (d.asof ? " · 信号日 " + d.asof : "");
+    const isRange = d.mode === "range";
+    if (isRange) {
+      const a = d.actual_start || d.start;
+      const b = d.actual_end || d.end;
+      meta.textContent = "区间 " + a + " → " + b + " · "
+        + strong.length + " 个";
+    } else {
+      meta.textContent = "20日超额 > 0 · " + strong.length + " 个"
+        + (d.asof ? " · 信号日 " + d.asof : "");
+    }
     if (!strong.length) {
       body.append(el("div", "strength-empty", "当前没有强于大盘的" + kindLabel()));
       return;
@@ -147,10 +155,15 @@
       main.append(el("span", "strength-name", s.name));
       if (s.count != null) main.append(el("span", "strength-sub", s.count + "只"));
       row.append(main);
-      row.append(el("span", "strength-metric " + (s.excess20 >= 0 ? "up" : "down"),
-        "20日 " + sign(s.excess20 * 100, 1, "%")));
-      row.append(el("span", "strength-metric " + ((s.excess60 || 0) >= 0 ? "up" : "down"),
-        s.excess60 == null ? "60日 --" : "60日 " + sign(s.excess60 * 100, 1, "%")));
+      if (isRange) {
+        row.append(el("span", "strength-metric " + (s.excess >= 0 ? "up" : "down"),
+          "区间 " + sign(s.excess * 100, 1, "%")));
+      } else {
+        row.append(el("span", "strength-metric " + (s.excess20 >= 0 ? "up" : "down"),
+          "20日 " + sign(s.excess20 * 100, 1, "%")));
+        row.append(el("span", "strength-metric " + ((s.excess60 || 0) >= 0 ? "up" : "down"),
+          s.excess60 == null ? "60日 --" : "60日 " + sign(s.excess60 * 100, 1, "%")));
+      }
       row.append(el("span", "strength-metric " + ((s.pct || 0) >= 0 ? "up" : "down"),
         "今日 " + sign(s.pct, 2, "%")));
       row.addEventListener("click", () => openStrongSector(s.name));
@@ -167,8 +180,12 @@
     clear(body);
     body.append(el("div", "sidebar-loading", "加载中…"));
     try {
-      const d = await getJSON(
-        "/api/industry_strength?kind=" + encodeURIComponent(kind));
+      const startVal = ($("#strong-sector-start").value || "").trim();
+      const endVal = ($("#strong-sector-end").value || "").trim();
+      const qs = new URLSearchParams({ kind });
+      if (startVal) qs.set("start", startVal);
+      if (endVal) qs.set("end", endVal);
+      const d = await getJSON("/api/industry_strength?" + qs.toString());
       if (token !== strengthToken) return;
       if (!d.ok) throw new Error(d.error || "加载失败");
       renderStrongSectors(d);
@@ -261,6 +278,13 @@
       if (tab.dataset.kind === kind) return;
       setKind(tab.dataset.kind);
     });
+  });
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+  [$("#strong-sector-start"), $("#strong-sector-end")].forEach((inp) => {
+    if (!inp) return;
+    inp.max = todayStr;
+    inp.addEventListener("change", loadStrongSectors);
   });
 
   loadStrongSectors();

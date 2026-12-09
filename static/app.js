@@ -66,6 +66,8 @@
     strongPanel: $("#strong-stocks-panel"),
     strongTitle: $("#strong-stocks-title"),
     strongMeta: $("#strong-stocks-meta"),
+    strongStart: $("#strong-stocks-start"),
+    strongEnd: $("#strong-stocks-end"),
     strongBody: $("#strong-stocks-body"),
   };
   let sideKind = "concept";
@@ -486,13 +488,19 @@
   async function loadStrongStocks(name) {
     sideEls.strongPanel.classList.remove("hidden");
     sideEls.strongTitle.textContent = name + " · 强于板块的个股";
-    sideEls.strongMeta.textContent = "计算中…（个股20日收益 − 板块20日收益 > 0）";
+    const startVal = (sideEls.strongStart?.value || "").trim();
+    const endVal = (sideEls.strongEnd?.value || "").trim();
+    sideEls.strongMeta.textContent = (startVal || endVal)
+      ? "计算中…（个股与板块按所选区间比较）"
+      : "计算中…（个股20日收益 − 板块20日收益 > 0）";
     clear(sideEls.strongBody);
     sideEls.strongBody.append(el("div", "sidebar-loading", "计算中…"));
     try {
-      const d = await getSideJSON(
-        "/api/sector_relative_stocks?kind=" + encodeURIComponent(sideKind) +
-        "&name=" + encodeURIComponent(name));
+      let url = "/api/sector_relative_stocks?kind=" + encodeURIComponent(sideKind) +
+        "&name=" + encodeURIComponent(name);
+      if (startVal) url += "&start=" + encodeURIComponent(startVal);
+      if (endVal) url += "&end=" + encodeURIComponent(endVal);
+      const d = await getSideJSON(url);
       if (!d.ok) throw new Error(d.error || "加载失败");
       renderStrongStocks(d.board || name, d);
     } catch (err) {
@@ -523,12 +531,26 @@
       row.append(el("span", "strength-metric", num(s.price)));
       row.append(el("span", "strength-metric " + direction(s.pct),
         sign(s.pct, 2, "%")));
-      row.append(el("span", "strength-metric up",
-        "20日 " + sign(s.excess20 * 100, 1, "%")));
+      if (d.mode === "range") {
+        row.append(el("span", "strength-metric " + ((s.excess || 0) >= 0 ? "up" : "down"),
+          "区间 " + sign(s.excess * 100, 1, "%")));
+      } else {
+        row.append(el("span", "strength-metric up",
+          "20日 " + sign(s.excess20 * 100, 1, "%")));
+      }
       row.addEventListener("click", () => selectSideStock(s.code));
       sideEls.strongBody.append(row);
     }
   }
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+  [sideEls.strongStart, sideEls.strongEnd].forEach((inp) => {
+    if (!inp) return;
+    inp.max = todayStr;
+    inp.addEventListener("change", () => {
+      if (sideBoardName) loadStrongStocks(sideBoardName);
+    });
+  });
 
   function renderSideBoards() {
     hideStrongStocks();

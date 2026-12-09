@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """量价看盘 - 本地 Flask 小站：输入股票代码，拉取行情 + 量价分析。"""
+import datetime
 import hashlib
 import json
 import math
@@ -1303,6 +1304,63 @@ def _series_excess(rows, base_rows, n):
     return (c1 / c0 - 1) - (b1 / b0 - 1)
 
 
+def _parse_date_arg(name, label):
+    raw = (request.args.get(name) or "").strip()
+    if not raw:
+        return None
+    try:
+        d = datetime.date.fromisoformat(raw)
+    except ValueError:
+        raise ValueError(label + "格式应为 YYYY-MM-DD")
+    if d > datetime.date.today():
+        raise ValueError(label + "不能晚于今天")
+    return d.isoformat()
+
+
+def _range_bounds(dates, start_iso=None, end_iso=None, default_n=20):
+    ds = sorted({str(d)[:10] for d in dates if d})
+    if end_iso:
+        ds = [d for d in ds if d <= end_iso]
+    if start_iso:
+        ds = [d for d in ds if d >= start_iso]
+    elif ds:
+        ds = ds[-(default_n + 1):]
+    if len(ds) < 2:
+        return None, None
+    return ds[0], ds[-1]
+
+
+def _series_range_excess(rows, base_rows, start_iso=None, end_iso=None,
+                         default_n=20):
+    """rows 在 [start, end] 区间内与 base_rows 对齐后的超额。
+    只给结束日期时，取结束日前 default_n 个交易日作为区间。"""
+    base = {str(r.get("date"))[:10]: r.get("close") for r in base_rows
+            if r.get("close") is not None}
+    pairs = []
+    for r in rows:
+        d = str(r.get("date") or "")[:10]
+        close = r.get("close")
+        if not d or close is None or base.get(d) is None:
+            continue
+        if start_iso and d < start_iso:
+            continue
+        if end_iso and d > end_iso:
+            continue
+        pairs.append((d, close, base[d]))
+    if len(pairs) < 2:
+        return None, None, None
+    pairs.sort(key=lambda x: x[0])
+    if not start_iso:
+        pairs = pairs[-(default_n + 1):]
+        if len(pairs) < 2:
+            return None, None, None
+    _, c0, b0 = pairs[0]
+    _, c1, b1 = pairs[-1]
+    if not c0 or not b0 or not c1 or not b1:
+        return None, None, None
+    return (c1 / c0 - 1) - (b1 / b0 - 1), pairs[0][0], pairs[-1][0]
+
+
 _industry_strength_cache = {}   # kind -> {"ts": ..., "data": ...}
 _strength_kline_cache = {}      # code -> (timestamp, rows)
 _strength_kline_lock = threading.Lock()
@@ -1315,13 +1373,22 @@ def api_industry_strength():
     kind = request.args.get("kind", "industry")
     if kind not in ("industry", "concept"):
         return jsonify({"ok": False, "error": "kind 参数错误"}), 400
+    try:
+        start = _parse_date_arg("start", "起始日期")
+        end = _parse_date_arg("end", "结束日期")
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    if start and end and end < start:
+        return jsonify({"ok": False, "error": "结束日期不能早于起始日期"}), 400
+    range_mode = bool(start or end)
+    cache_key = kind + ":" + (start or "-") + ":" + (end or "-")
     now = time.time()
-    cached = _industry_strength_cache.get(kind)
+    cached = _industry_strength_cache.get(cache_key)
     if cached and now - cached["ts"] < 21600:
         return jsonify(cached["data"])
 
     with _industry_strength_lock:
-        cached = _industry_strength_cache.get(kind)
+        cached = _industry_strength_cache.get(cache_key)
         if cached and now - cached["ts"] < 21600:
             return jsonify(cached["data"])
         try:
@@ -1333,23 +1400,26 @@ def api_industry_strength():
                 raise RuntimeError("板块列表不可用")
             picks_n = 8 if kind == "industry" else 6
 
+            rows_need = 90 if not range_mode else 480
+
             def stock_rows(code):
                 ts = time.time()
+                cache_k = (code, rows_need)
                 with _strength_kline_lock:
-                    hit = _strength_kline_cache.get(code)
+                    hit = _strength_kline_cache.get(cache_k)
                 if hit and ts - hit[0] < 21600:
                     return hit[1]
                 rows = None
                 try:
-                    rows = fetch_kline_tencent(code, count=90)
+                    rows = fetch_kline_tencent(code, count=rows_need)
                 except Exception:
                     try:
-                        rows = fetch_kline_sina(code, count=90)
+                        rows = fetch_kline_sina(code, count=rows_need)
                     except Exception:
                         rows = None
                 if rows:
                     with _strength_kline_lock:
-                        _strength_kline_cache[code] = (ts, rows)
+                        _strength_kline_cache[cache_k] = (ts, rows)
                 return rows
 
             def job(board):
@@ -1358,53 +1428,85 @@ def api_industry_strength():
                         board["node"], board.get("count") or 0)
                     picks = sorted(stocks, key=lambda s: s.get("amount") or 0,
                                    reverse=True)[:picks_n]
-                    e20, e60 = [], []
+                    e20, e60, erng = [], [], []
                     for s in picks:
                         rows = stock_rows(s["code"])
                         if not rows:
                             continue
-                        v20 = _series_excess(rows, bench, 20)
-                        v60 = _series_excess(rows, bench, 60)
-                        if v20 is not None:
-                            e20.append(v20)
-                        if v60 is not None:
-                            e60.append(v60)
-                    if not e20:
-                        return None
-                    return {
+                        if range_mode:
+                            v, _, _ = _series_range_excess(
+                                rows, bench, start, end)
+                            if v is not None:
+                                erng.append(v)
+                        else:
+                            v20 = _series_excess(rows, bench, 20)
+                            v60 = _series_excess(rows, bench, 60)
+                            if v20 is not None:
+                                e20.append(v20)
+                            if v60 is not None:
+                                e60.append(v60)
+                    item = {
                         "name": board["name"],
                         "code": board.get("node"),
                         "count": board.get("count"),
                         "pct": board.get("pct"),
-                        "excess20": sum(e20) / len(e20),
-                        "excess60": (sum(e60) / len(e60)) if e60 else None,
-                        "sampled": len(e20),
                     }
+                    if range_mode:
+                        if not erng:
+                            return None
+                        item["excess"] = sum(erng) / len(erng)
+                        item["sampled"] = len(erng)
+                    else:
+                        if not e20:
+                            return None
+                        item["excess20"] = sum(e20) / len(e20)
+                        item["excess60"] = (sum(e60) / len(e60)) if e60 else None
+                        item["sampled"] = len(e20)
+                    return item
                 except Exception:
                     return None
 
             workers = 10 if kind == "concept" else 8
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 items = [x for x in pool.map(job, boards) if x]
-            items.sort(key=lambda x: x["excess20"], reverse=True)
-            strong = [x for x in items if x["excess20"] > 0]
+            actual_start = actual_end = None
+            if range_mode:
+                dates = [str(r.get("date"))[:10] for r in bench if r.get("date")]
+                actual_start, actual_end = _range_bounds(dates, start, end)
+                if actual_start is None:
+                    raise RuntimeError("上证指数K线不覆盖所选区间")
+                items.sort(key=lambda x: x["excess"], reverse=True)
+                strong = [x for x in items if x["excess"] > 0]
+            else:
+                items.sort(key=lambda x: x["excess20"], reverse=True)
+                strong = [x for x in items if x["excess20"] > 0]
             bench_pct = None
             if len(bench) >= 2 and bench[-2].get("close"):
                 bench_pct = round((bench[-1]["close"] / bench[-2]["close"] - 1) * 100, 2)
             label = "行业板块" if kind == "industry" else "概念板块"
+            if range_mode:
+                criterion = ("成分股样本区间超额 > 0（"
+                             + actual_start + " → " + actual_end + "）")
+            else:
+                criterion = "成分股样本20日平均超额 > 0"
             data = {
                 "ok": True,
                 "kind": kind,
+                "mode": "range" if range_mode else "auto",
+                "start": start,
+                "end": end,
+                "actual_start": actual_start,
+                "actual_end": actual_end,
                 "asof": bench[-1].get("date"),
                 "bench": {"close": bench[-1]["close"], "pct": bench_pct},
                 "sectors": items,
                 "strong": strong,
                 "strong_count": len(strong),
                 "source": "sina",
-                "criterion": "成分股样本20日平均超额 > 0",
+                "criterion": criterion,
                 "note": "新浪" + label + "·按成交额前" + str(picks_n) + "只成分股等权估算，缓存6小时",
             }
-            _industry_strength_cache[kind] = {"ts": now, "data": data}
+            _industry_strength_cache[cache_key] = {"ts": now, "data": data}
             return jsonify(data)
         except Exception as exc:  # noqa: BLE001
             return jsonify({"ok": False, "error": str(exc)}), 500
@@ -1451,24 +1553,44 @@ def api_sector_relative_stocks():
     if not name:
         return jsonify({"ok": False, "error": "请输入板块名称"}), 400
     try:
+        start = _parse_date_arg("start", "起始日期")
+        end = _parse_date_arg("end", "结束日期")
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    if start and end and end < start:
+        return jsonify({"ok": False, "error": "结束日期不能早于起始日期"}), 400
+    range_mode = bool(start or end)
+    try:
         board, _ = _find_board(kind, name)
         if board is None:
             return jsonify({"ok": False,
                             "error": "没有找到板块「{}」".format(name)}), 404
 
-        key = kind + ":" + board["name"]
+        key = (kind + ":" + board["name"] + ":"
+               + (start or "-") + ":" + (end or "-"))
+        ttl = 21600 if range_mode else 600
         now = time.time()
         cached = _stock_strength_cache.get(key)
-        if cached and now - cached[0] < 600:
+        if cached and now - cached[0] < ttl:
             return jsonify(cached[1])
 
         with _stock_strength_lock:
             cached = _stock_strength_cache.get(key)
-            if cached and now - cached[0] < 600:
+            if cached and now - cached[0] < ttl:
                 return jsonify(cached[1])
 
             series, label, synthetic = _board_index_series(board, kind)
-            if not series or len(series) < 22:
+            actual_start = actual_end = None
+            if range_mode and series:
+                dates = [str(r.get("date"))[:10] for r in series if r.get("date")]
+                actual_start, actual_end = _range_bounds(dates, start, end)
+            if range_mode and actual_start is None:
+                data = {"ok": True, "board": board["name"], "label": label,
+                        "synthetic": synthetic, "strong": [], "computed": 0,
+                        "mode": "range", "start": start, "end": end,
+                        "actual_start": None, "actual_end": None,
+                        "note": "板块K线不覆盖所选区间，请选择更近的区间"}
+            elif not series or len(series) < 22:
                 data = {"ok": True, "board": board["name"], "label": label,
                         "strong": [], "computed": 0,
                         "note": "板块K线不足，无法比较"}
@@ -1478,39 +1600,62 @@ def api_sector_relative_stocks():
                 picks = sorted(stocks, key=lambda s: s.get("amount") or 0,
                                reverse=True)[:_STOCK_STRENGTH_LIMIT]
 
+                rows_need = 45 if not range_mode else 480
+
                 def job(stock):
                     rows = []
                     try:
-                        rows = fetch_kline_tencent(stock["code"], count=45)
+                        rows = fetch_kline_tencent(stock["code"], count=rows_need)
                     except Exception:
                         try:
-                            rows = fetch_kline_sina(stock["code"], count=45)
+                            rows = fetch_kline_sina(stock["code"], count=rows_need)
                         except Exception:
                             return None
-                    e20 = _series_excess(rows, series, 20)
-                    if e20 is None:
-                        return None
-                    return {
+                    item = {
                         "code": stock["code"],
                         "name": stock.get("name"),
                         "price": stock.get("price"),
                         "pct": stock.get("pct"),
                         "amount": stock.get("amount"),
-                        "excess20": e20,
                     }
+                    if range_mode:
+                        excess, _, _ = _series_range_excess(
+                            rows, series, start, end)
+                        if excess is None:
+                            return None
+                        item["excess"] = excess
+                    else:
+                        e20 = _series_excess(rows, series, 20)
+                        if e20 is None:
+                            return None
+                        item["excess20"] = e20
+                    return item
 
                 with ThreadPoolExecutor(max_workers=10) as pool:
                     results = [x for x in pool.map(job, picks) if x]
-                strong = [x for x in results if x["excess20"] > 0]
-                strong.sort(key=lambda x: x["excess20"], reverse=True)
+                if range_mode:
+                    strong = [x for x in results if x["excess"] > 0]
+                    strong.sort(key=lambda x: x["excess"], reverse=True)
+                    criterion = ("个股区间收益 − 板块区间收益 > 0（"
+                                 + str(actual_start) + " → "
+                                 + str(actual_end) + "）")
+                else:
+                    strong = [x for x in results if x["excess20"] > 0]
+                    strong.sort(key=lambda x: x["excess20"], reverse=True)
+                    criterion = "个股20日收益 − 板块20日收益 > 0"
                 data = {
                     "ok": True,
                     "board": board["name"],
                     "label": label,
                     "synthetic": synthetic,
+                    "mode": "range" if range_mode else "auto",
+                    "start": start,
+                    "end": end,
+                    "actual_start": actual_start,
+                    "actual_end": actual_end,
                     "computed": len(results),
                     "strong": strong,
-                    "criterion": "个股20日收益 − 板块20日收益 > 0",
+                    "criterion": criterion,
                     "note": ("板块共 {} 只，按成交额取前 {} 只计算".format(total, len(picks))
                              if total > len(picks) else ""),
                 }
