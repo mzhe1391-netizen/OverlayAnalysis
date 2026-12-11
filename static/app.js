@@ -70,6 +70,11 @@
     strongEnd: $("#strong-stocks-end"),
     strongBody: $("#strong-stocks-body"),
   };
+  const mainStockPanel = $("#stock-panel");
+  const mainStockTitle = $("#stock-chart-title");
+  let sideStocks = [];
+  let sideStockListVisible = false;
+  let lastSectorStocks = [];
   let sideKind = "concept";
   let sideBoards = [];
   let sideBoardName = null;
@@ -377,6 +382,8 @@
   function renderSector(data) {
     const b = data.board;
     const stocks = data.stocks || [];
+    lastSectorStocks = stocks.filter((s) => s.code)
+      .map((s) => ({ code: s.code, name: s.name }));
     els.sectorTitle.textContent = b.name;
     els.sectorMeta.textContent =
       boardSourceLabel(b) + " · 成分股 " + b.count + " 只";
@@ -554,6 +561,8 @@
 
   function renderSideBoards() {
     hideStrongStocks();
+    sideStockListVisible = false;
+    sideStocks = [];
     clear(sideEls.body);
     sideEls.body.append(el("div", "side-title",
       (sideKind === "industry" ? "行业板块" : "概念板块") + "（" + sideBoards.length + "）"));
@@ -684,6 +693,9 @@
   }
 
   function renderSideStocks(board, stocks) {
+    sideStocks = stocks.filter((s) => s.code)
+      .map((s) => ({ code: s.code, name: s.name }));
+    sideStockListVisible = true;
     clear(sideEls.body);
     const head = el("div", "side-title");
     head.append(el("span", "", (board.name || sideBoardName) + " 成分股"));
@@ -729,6 +741,10 @@
     for (const item of sideEls.body.querySelectorAll(".stock-item")) {
       item.classList.toggle("active", (item.dataset.code || "") === code);
     }
+    const active = sideEls.body.querySelector(".stock-item.active");
+    if (active && active.scrollIntoView) {
+      active.scrollIntoView({ block: "nearest" });
+    }
   }
 
   async function selectSideStock(code) {
@@ -763,6 +779,99 @@
   sideEls.boardBars.addEventListener("change", applySideBars);
   sideEls.stockBars.addEventListener("change", applySideStockBars);
   sideEls.mergeBars.addEventListener("change", updateMergeChart);
+
+  function closeBigView(panel) {
+    if (!panel || !panel.classList.contains("big-view")) return;
+    panel.classList.remove("big-view");
+    document.body.classList.remove("big-view-open");
+    window.dispatchEvent(new Event("resize"));
+    setTimeout(() => window.dispatchEvent(new Event("resize")), 80);
+  }
+
+  function openBigView(panel) {
+    document.querySelectorAll(".big-view").forEach((node) => {
+      if (node !== panel) closeBigView(node);
+    });
+    panel.classList.add("big-view");
+    document.body.classList.add("big-view-open");
+    window.dispatchEvent(new Event("resize"));
+    setTimeout(() => window.dispatchEvent(new Event("resize")), 80);
+  }
+
+  function toggleBigView(panel) {
+    if (!panel) return;
+    if (document.fullscreenElement) {
+      if (document.exitFullscreen) document.exitFullscreen();
+      return;
+    }
+    if (panel.classList.contains("big-view")) {
+      closeBigView(panel);
+      return;
+    }
+    if (!panel.requestFullscreen) {
+      openBigView(panel);
+      return;
+    }
+    try {
+      const request = panel.requestFullscreen();
+      if (request && request.catch) request.catch(() => openBigView(panel));
+    } catch (e) {
+      openBigView(panel);
+    }
+  }
+
+  [els.name, mainStockTitle].forEach((node) => {
+    if (node) {
+      node.addEventListener("dblclick", () => toggleBigView(mainStockPanel));
+    }
+  });
+  if (sideEls.stockName) {
+    sideEls.stockName.addEventListener("dblclick", () => toggleBigView(sideEls.stockBlock));
+  }
+  document.addEventListener("fullscreenchange", () => {
+    window.dispatchEvent(new Event("resize"));
+    setTimeout(() => window.dispatchEvent(new Event("resize")), 80);
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      document.querySelectorAll(".big-view").forEach(closeBigView);
+      return;
+    }
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    const target = event.target;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA"
+      || target.tagName === "SELECT" || target.isContentEditable)) return;
+
+    let context = null;
+    if (!sideEls.view.classList.contains("hidden") && sideStockListVisible
+        && sideStocks.length) {
+      context = {
+        list: sideStocks,
+        current: sideStockCode,
+        select: selectSideStock,
+      };
+    } else if (!els.result.classList.contains("hidden") && lastSectorStocks.length) {
+      context = {
+        list: lastSectorStocks,
+        current: (els.code.textContent || "").trim(),
+        select: runSearch,
+      };
+    }
+    if (!context) return;
+
+    event.preventDefault();
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    const current = context.list.findIndex((s) => s.code === context.current);
+    let next;
+    if (current < 0) {
+      next = step > 0 ? 0 : context.list.length - 1;
+    } else {
+      next = (current + step + context.list.length) % context.list.length;
+    }
+    context.select(context.list[next].code);
+  });
 
   sideEls.tabs.forEach((tab) => {
     tab.addEventListener("click", () => {

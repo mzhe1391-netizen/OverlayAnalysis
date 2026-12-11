@@ -68,9 +68,9 @@
           </div>
         </section>
 
-        <section class="multi-panel">
+        <section class="multi-panel" id="dual-panel">
           <div class="multi-head">
-            <h2 id="name-dual">上证指数 × 板块</h2>
+            <h2 id="name-dual" title="双击进入大图（Esc 退出） · ↑/↓ 切换板块">上证指数 × 板块</h2>
             <div class="multi-head-right">
               <select class="bars-select" id="bars-dual" title="显示K线根数">
                 <option value="30">30根</option>
@@ -89,7 +89,7 @@
 
         <section class="multi-panel strength-panel">
           <div class="multi-head">
-            <h2 id="strong-sector-title">强于大盘的概念板块</h2>
+            <h2 id="strong-sector-title" title="双击展开全部强势板块">强于大盘的概念板块</h2>
             <div class="multi-head-right">
               <input type="date" id="strong-sector-start" class="date-input" title="起始日期（留空=20/60日）">
               <input type="date" id="strong-sector-end" class="date-input" title="结束日期（留空=最新）">
@@ -103,6 +103,19 @@
       </div>
     </div>
   </main>
+
+  <div id="strong-modal" class="strong-modal hidden" role="dialog" aria-modal="true" aria-labelledby="strong-modal-title">
+    <div class="strong-modal-panel">
+      <div class="strong-modal-head">
+        <div>
+          <h2 id="strong-modal-title">强于大盘的行业板块</h2>
+          <div id="strong-modal-meta" class="muted small"></div>
+        </div>
+        <button id="strong-modal-close" type="button" class="modal-close" title="关闭（Esc）">×</button>
+      </div>
+      <div id="strong-modal-grid" class="strong-grid"></div>
+    </div>
+  </div>
 
   <script src="{{ url_for('static', filename='chart.js') }}"></script>
   <script src="{{ url_for('static', filename='overview.js') }}"></script>

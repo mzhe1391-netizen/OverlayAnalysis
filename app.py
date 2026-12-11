@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """量价看盘 - 本地 Flask 小站：输入股票代码，拉取行情 + 量价分析。"""
 import datetime
+import csv
 import hashlib
 import json
 import math
@@ -34,8 +35,8 @@ def _direct_get(url, **kwargs):
 _STOCK_PROXY = (os.environ.get("STOCK_PROXY") or "").strip() or None
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-SKILLS = os.path.expanduser("~/.claude/skills")
-sys.path.insert(0, os.path.join(SKILLS, "a-share-volume-price", "scripts"))
+# 量价分析器已随项目内置，不再依赖 ~/.claude/skills 等本机路径
+sys.path.insert(0, os.path.join(BASE, "lib"))
 
 from volume_price_analyzer import analyze  # noqa: E402
 
@@ -110,10 +111,10 @@ def resolve_code(raw):
 
 
 def tencent_symbol(code):
-    if code.startswith(("6", "9")):
-        return "sh" + code
     if code.startswith(("4", "8", "92")):
         return "bj" + code
+    if code.startswith(("6", "9")):
+        return "sh" + code
     return "sz" + code
 
 
@@ -404,6 +405,17 @@ THS_INDUSTRY_PAGE = "http://q.10jqka.com.cn/thshy/detail/page/{page}/code/{code}
 THS_CONCEPT_PAGE = "http://q.10jqka.com.cn/gn/detail/page/{page}/code/{code}/"
 THS_INDEX_URL = "https://d.10jqka.com.cn/v4/line/bk_{code}/01/{year}.js"
 
+# 同花顺行业分类与指数的本地缓存（仓库内 data_ths/，开机即可用）
+_THS_DATA_DIR = os.environ.get("THS_DATA_DIR") or os.path.join(BASE, "data_ths")
+_THS_DATA_FALLBACK = os.path.join(BASE, "wyckoff_strategy", "data")
+_THS_INDEX_DIR = os.path.join(_THS_DATA_DIR, "ths_industry_index")
+_THS_INDEX_FALLBACK_DIR = os.path.join(_THS_DATA_FALLBACK, "ths_industry_index")
+_ths_local_cache = {"stamp": None, "boards": [], "members": {}}
+_ths_index_day_guard = {}
+_ths_index_lock = threading.Lock()
+_ths_refresh_state = {"thread": None, "date": None, "probe_ts": 0}
+_THS_UPDATE_AFTER_HOUR = int(os.environ.get("THS_INDEX_UPDATE_HOUR", "18"))
+
 _ths_cookie = {"ts": 0, "value": None}
 _ths_clid_cache = {}
 _sector_index_cache = {}
@@ -462,6 +474,57 @@ def _get_ths_boards(kind):
     return boards
 
 
+def _ths_data_file(name):
+    for base in (_THS_DATA_DIR, _THS_DATA_FALLBACK):
+        path = os.path.join(base, name)
+        if os.path.exists(path):
+            return path
+    return os.path.join(_THS_DATA_DIR, name)
+
+
+def _load_ths_industry_cache(force=False):
+    """读取同花顺 90 行业列表 + 已爬成分股；返回 (boards, members)。"""
+    list_path = _ths_data_file("ths_industry_list.csv")
+    members_path = _ths_data_file("ths_industry_members.csv")
+    if not os.path.exists(list_path):
+        raise RuntimeError("缺少同花顺行业列表缓存")
+    stamp = (os.path.getmtime(list_path),
+             os.path.getmtime(members_path) if os.path.exists(members_path) else 0)
+    if (not force and _ths_local_cache["boards"]
+            and _ths_local_cache["stamp"] == stamp):
+        return _ths_local_cache["boards"], _ths_local_cache["members"]
+
+    counts, members = {}, {}
+    if os.path.exists(members_path):
+        with open(members_path, "r", encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                industry = (row.get("行业代码") or "").strip()
+                code = (row.get("代码") or "").strip().zfill(6)
+                if not industry or not code:
+                    continue
+                counts[industry] = counts.get(industry, 0) + 1
+                members.setdefault(industry, []).append(
+                    (code, (row.get("名称") or "").strip()))
+
+    boards = []
+    with open(list_path, "r", encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            name = (row.get("name") or "").strip()
+            code = (row.get("code") or "").strip()
+            if not name or not code:
+                continue
+            boards.append({
+                "node": code, "name": name, "count": counts.get(code),
+                "source": "ths", "kind": "industry",
+                "pct": None, "leader_name": None, "leader_pct": None,
+            })
+    if not boards:
+        raise RuntimeError("同花顺行业缓存为空")
+    boards.sort(key=lambda b: b["name"])
+    _ths_local_cache.update(stamp=stamp, boards=boards, members=members)
+    return boards, members
+
+
 def _get_sw_boards():
     """申万一级/二级行业：成分股完整且有官方指数K线。"""
     import akshare as ak
@@ -498,7 +561,7 @@ def _get_sw_boards():
 
 
 def get_boards(kind):
-    """行业和概念都用新浪（分类与成分股一致）；行业在新浪不可用时回退申万。"""
+    """行业用同花顺本地分类缓存；概念仍用新浪；缓存缺失时回退新浪。"""
     cached = _board_cache.get(kind)
     if cached and time.time() - cached[0] < 600:
         return cached[1]
@@ -509,10 +572,10 @@ def get_boards(kind):
             return cached[1]
         if kind == "industry":
             try:
-                boards = _get_sina_boards(kind)
+                boards, _ = _load_ths_industry_cache()
             except Exception:
-                # 新浪不可用时回退申万，保证页面可用
-                boards = _get_sw_boards()
+                # 同花顺缓存缺失时回退新浪，保证页面可用
+                boards = _get_sina_boards(kind)
         else:
             boards = _get_sina_boards(kind)
         _board_cache[kind] = (time.time(), boards)
@@ -634,6 +697,33 @@ def fetch_ths_stocks(board):
                         seen.add(s["code"])
                         stocks.append(s)
 
+    _stock_cache[key] = (now, stocks)
+    return stocks
+
+
+def fetch_ths_cached_stocks(board):
+    """同花顺行业成分股：读已爬缓存 + 腾讯实时报价（不再请求同花顺）。"""
+    code = board["node"]
+    key = "ths-cache:" + code
+    now = time.time()
+    cached = _stock_cache.get(key)
+    if cached and now - cached[0] < 60:
+        return cached[1]
+
+    _, members = _load_ths_industry_cache()
+    rows = members.get(code) or []
+    if not rows:
+        raise RuntimeError("同花顺行业成分缓存缺失：" + code)
+
+    quotes = _tencent_batch_quotes([c for c, _ in rows])
+    stocks = []
+    for stock_code, stock_name in rows:
+        q = quotes.get(stock_code) or {}
+        stocks.append({
+            "code": stock_code, "name": stock_name,
+            "price": q.get("price"), "pct": q.get("pct"),
+            "turnover": q.get("turnover"), "amount": q.get("amount"),
+        })
     _stock_cache[key] = (now, stocks)
     return stocks
 
@@ -899,6 +989,8 @@ def fetch_board_stocks(board):
     if source == "sw":
         return fetch_sw_stocks(board)
     if source == "ths":
+        if board.get("kind") == "industry":
+            return fetch_ths_cached_stocks(board)
         return fetch_ths_stocks(board)
     return fetch_sector_stocks(board["node"], board.get("count") or 0)
 
@@ -974,6 +1066,212 @@ def fetch_ths_index(board):
     series = ordered[-260:]
     _sector_index_cache[key] = (now, series)
     return series
+
+
+def _ths_index_path(code):
+    code = str(code)
+    for base in (_THS_INDEX_DIR, _THS_INDEX_FALLBACK_DIR):
+        if not os.path.isdir(base):
+            continue
+        for filename in os.listdir(base):
+            if filename.startswith(code + "_") and filename.endswith(".csv"):
+                return os.path.join(base, filename)
+    return os.path.join(_THS_INDEX_DIR, code + ".csv")
+
+
+def _read_ths_index_series(board, limit=320):
+    """读本地缓存的同花顺行业指数日线。"""
+    path = _ths_index_path(board["node"])
+    if not os.path.exists(path):
+        raise RuntimeError("该行业暂无指数缓存")
+    rows = []
+    with open(path, "r", encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            try:
+                rows.append({
+                    "date": str(row["date"])[:10],
+                    "open": float(row["open"]), "high": float(row["high"]),
+                    "low": float(row["low"]), "close": float(row["close"]),
+                    "volume": float(row.get("volume") or 0),
+                    "amount": float(row.get("amount") or 0),
+                    "pct": float(row.get("pct") or 0),
+                })
+            except (KeyError, TypeError, ValueError):
+                continue
+    if len(rows) < 2:
+        raise RuntimeError("该行业指数缓存不足")
+    return rows[-limit:]
+
+
+def _save_ths_index_series(board, series):
+    path = _ths_index_path(board["node"])
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    fields = ["date", "open", "high", "low", "close", "volume", "amount", "pct"]
+    with open(tmp, "w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(series)
+    os.replace(tmp, path)
+
+
+def _fetch_ths_index_year(board, year):
+    """只抓同花顺某一年的行业指数（每日更新用，一次请求）。"""
+    idx_code = _ths_index_code(board)
+    headers = _ths_headers()
+    headers["Host"] = "d.10jqka.com.cn"
+    url = THS_INDEX_URL.format(code=idx_code, year=year)
+    resp = _direct_get(url, headers=headers, timeout=10)
+    text = resp.text
+    i, j = text.find("{"), text.rfind("}")
+    if i < 0 or j <= i:
+        return []
+    obj = json.loads(text[i:j + 1])
+    rows = []
+    for line in (obj.get("data") or "").split(";"):
+        p = line.split(",")
+        if len(p) < 7:
+            continue
+        try:
+            rows.append({
+                "date": "{}-{}-{}".format(p[0][:4], p[0][4:6], p[0][6:8]),
+                "open": float(p[1]), "high": float(p[2]),
+                "low": float(p[3]), "close": float(p[4]),
+                "volume": float(p[5]), "amount": float(p[6]),
+            })
+        except (ValueError, IndexError):
+            continue
+    rows.sort(key=lambda r: r["date"])
+    return rows
+
+
+def _ths_update_ready():
+    return time.localtime().tm_hour >= _THS_UPDATE_AFTER_HOUR
+
+
+def _ensure_ths_index_today(board):
+    """收盘数据发布后（默认 18:00）每 30 分钟最多更新一次，只抓当年指数。"""
+    if not _ths_update_ready():
+        return
+    code = board["node"]
+    now = time.time()
+    with _ths_index_lock:
+        last = _ths_index_day_guard.get(code)
+        if last and now - last < 1800:
+            return
+        _ths_index_day_guard[code] = now
+
+    try:
+        cached = _read_ths_index_series(board, 320)
+    except Exception:
+        cached = []
+    today = time.strftime("%Y-%m-%d")
+    if cached and str(cached[-1].get("date"))[:10] >= today:
+        return
+
+    rows = []
+    try:
+        if board.get("kind") == "industry":
+            rows = _fetch_ths_index_year(board, int(today[:4]))
+        else:
+            rows = fetch_ths_index(board)
+    except Exception:
+        rows = []
+    if not rows:
+        return
+
+    merged = {r["date"]: r for r in (cached + rows)}
+    ordered = [merged[d] for d in sorted(merged)]
+    prev = None
+    for r in ordered:
+        r["pct"] = round((r["close"] / prev - 1) * 100, 2) if prev else 0.0
+        prev = r["close"]
+    try:
+        _save_ths_index_series(board, ordered[-320:])
+    except Exception:
+        pass
+
+
+def _refresh_all_ths_indices():
+    os.makedirs(_THS_INDEX_DIR, exist_ok=True)
+    lock_path = os.path.join(_THS_INDEX_DIR, ".updating")
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.close(fd)
+    except FileExistsError:
+        return
+    try:
+        boards, _ = _load_ths_industry_cache()
+        for board in boards:
+            _ensure_ths_index_today(board)
+            time.sleep(0.35)
+        stamp = os.path.join(_THS_INDEX_DIR,
+                             ".updated_" + time.strftime("%Y%m%d"))
+        with open(stamp, "w", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S"))
+        # 让下一次强弱请求用更新后的指数重算
+        try:
+            _industry_strength_cache.clear()
+        except Exception:
+            pass
+    except Exception:
+        pass
+    finally:
+        try:
+            os.remove(lock_path)
+        except OSError:
+            pass
+
+
+def _maybe_start_ths_index_refresh():
+    """18:00 后首次打开：先用一个行业探测新数据，再后台更新 90 个行业指数。"""
+    if not _ths_update_ready():
+        return
+    today = time.strftime("%Y%m%d")
+    state = _ths_refresh_state
+    if state["date"] == today:
+        return
+    stamp = os.path.join(_THS_INDEX_DIR, ".updated_" + today)
+    if os.path.exists(stamp):
+        state["date"] = today
+        return
+
+    now = time.time()
+    if now - state.get("probe_ts", 0) < 1800:
+        return
+    state["probe_ts"] = now
+
+    try:
+        boards, _ = _load_ths_industry_cache()
+    except Exception:
+        return
+    if not boards:
+        return
+    probe_board = boards[0]
+    try:
+        old = _read_ths_index_series(probe_board, 5)
+        old_date = str(old[-1].get("date"))[:10]
+    except Exception:
+        old_date = ""
+    try:
+        probe_rows = _fetch_ths_index_year(probe_board,
+                                           int(time.strftime("%Y")))
+    except Exception:
+        return
+    if not probe_rows:
+        return
+    if old_date and probe_rows[-1]["date"] <= old_date:
+        # 同花顺当天数据还没发布，半小时后再探测
+        return
+
+    with _ths_index_lock:
+        if state["date"] == today:
+            return
+        state["date"] = today
+        thread = threading.Thread(target=_refresh_all_ths_indices,
+                                  name="ths-index-refresh", daemon=True)
+        state["thread"] = thread
+        thread.start()
 
 
 @app.route("/")
@@ -1217,8 +1515,13 @@ def api_sector_index():
                 pass
         elif source == "ths":
             try:
-                raw_series = fetch_ths_index(board)
-                label = "同花顺板块指数"
+                if kind == "industry":
+                    _ensure_ths_index_today(board)
+                    raw_series = _read_ths_index_series(board)
+                    label = "同花顺行业指数（本地缓存）"
+                else:
+                    raw_series = fetch_ths_index(board)
+                    label = "同花顺板块指数"
             except Exception:
                 pass
         else:
@@ -1367,6 +1670,83 @@ _strength_kline_lock = threading.Lock()
 _industry_strength_lock = threading.Lock()
 
 
+def _industry_strength_from_ths(start, end, range_mode, cache_key, now):
+    """同花顺 90 个行业指数 vs 上证：20/60 日或区间超额（读本地指数缓存）。"""
+    cached = _industry_strength_cache.get(cache_key)
+    if cached and now - cached["ts"] < 600:
+        return jsonify(cached["data"])
+    with _industry_strength_lock:
+        cached = _industry_strength_cache.get(cache_key)
+        if cached and now - cached["ts"] < 600:
+            return jsonify(cached["data"])
+        try:
+            _maybe_start_ths_index_refresh()
+            bench = _index_rows(260)
+            if len(bench) < 62:
+                raise RuntimeError("上证指数K线不足")
+            boards, _ = _load_ths_industry_cache()
+            items = []
+            actual_start = actual_end = None
+            for board in boards:
+                try:
+                    series = _read_ths_index_series(board, 320)
+                except Exception:
+                    continue
+                if len(series) < 22:
+                    continue
+                item = {
+                    "name": board["name"], "code": board["node"],
+                    "count": board.get("count"), "pct": series[-1].get("pct"),
+                }
+                if range_mode:
+                    value, _, _ = _series_range_excess(series, bench, start, end)
+                    if value is None:
+                        continue
+                    item["excess"] = value
+                else:
+                    e20 = _series_excess(series, bench, 20)
+                    e60 = _series_excess(series, bench, 60)
+                    if e20 is None:
+                        continue
+                    item["excess20"] = e20
+                    item["excess60"] = e60
+                items.append(item)
+
+            if range_mode:
+                dates = [str(r.get("date"))[:10] for r in bench if r.get("date")]
+                actual_start, actual_end = _range_bounds(dates, start, end)
+                if actual_start is None:
+                    raise RuntimeError("上证指数K线不覆盖所选区间")
+                items.sort(key=lambda x: x["excess"], reverse=True)
+                strong = [x for x in items if x["excess"] > 0]
+                criterion = ("同花顺行业指数区间超额 > 0（"
+                             + actual_start + " → " + actual_end + "）")
+            else:
+                items.sort(key=lambda x: x["excess20"], reverse=True)
+                strong = [x for x in items if x["excess20"] > 0]
+                criterion = "同花顺行业指数20日超额 > 0"
+
+            bench_pct = None
+            if len(bench) >= 2 and bench[-2].get("close"):
+                bench_pct = round(
+                    (bench[-1]["close"] / bench[-2]["close"] - 1) * 100, 2)
+            data = {
+                "ok": True, "kind": "industry",
+                "mode": "range" if range_mode else "auto",
+                "start": start, "end": end,
+                "actual_start": actual_start, "actual_end": actual_end,
+                "asof": bench[-1].get("date"),
+                "bench": {"close": bench[-1]["close"], "pct": bench_pct},
+                "sectors": items, "strong": strong, "strong_count": len(strong),
+                "source": "ths", "criterion": criterion,
+                "note": "同花顺行业指数 · 本地缓存 · 每日后台更新",
+            }
+            _industry_strength_cache[cache_key] = {"ts": now, "data": data}
+            return jsonify(data)
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 @app.route("/api/industry_strength")
 def api_industry_strength():
     """行业/概念板块 vs 上证：用成分股样本估算 20日/60日超额（缓存 6 小时）。"""
@@ -1383,6 +1763,8 @@ def api_industry_strength():
     range_mode = bool(start or end)
     cache_key = kind + ":" + (start or "-") + ":" + (end or "-")
     now = time.time()
+    if kind == "industry":
+        return _industry_strength_from_ths(start, end, range_mode, cache_key, now)
     cached = _industry_strength_cache.get(cache_key)
     if cached and now - cached["ts"] < 21600:
         return jsonify(cached["data"])
@@ -1522,6 +1904,9 @@ def _board_index_series(board, kind):
             pass
     elif source == "ths":
         try:
+            if kind == "industry":
+                _ensure_ths_index_today(board)
+                return _read_ths_index_series(board), "同花顺行业指数（本地缓存）", False
             return fetch_ths_index(board), "同花顺板块指数", False
         except Exception:
             pass
@@ -1540,6 +1925,7 @@ def _board_index_series(board, kind):
 
 _stock_strength_cache = {}   # "kind:name" -> (timestamp, data)
 _stock_strength_lock = threading.Lock()
+_stock_strength_locks = {}   # 每个板块一把锁，允许不同板块并行计算
 _STOCK_STRENGTH_LIMIT = 80
 
 
@@ -1561,12 +1947,17 @@ def api_sector_relative_stocks():
         return jsonify({"ok": False, "error": "结束日期不能早于起始日期"}), 400
     range_mode = bool(start or end)
     try:
+        limit = int(request.args.get("limit") or _STOCK_STRENGTH_LIMIT)
+    except ValueError:
+        limit = _STOCK_STRENGTH_LIMIT
+    limit = max(5, min(limit, _STOCK_STRENGTH_LIMIT))
+    try:
         board, _ = _find_board(kind, name)
         if board is None:
             return jsonify({"ok": False,
                             "error": "没有找到板块「{}」".format(name)}), 404
 
-        key = (kind + ":" + board["name"] + ":"
+        key = (kind + ":" + board["name"] + ":" + str(limit) + ":"
                + (start or "-") + ":" + (end or "-"))
         ttl = 21600 if range_mode else 600
         now = time.time()
@@ -1574,7 +1965,8 @@ def api_sector_relative_stocks():
         if cached and now - cached[0] < ttl:
             return jsonify(cached[1])
 
-        with _stock_strength_lock:
+        sector_lock = _stock_strength_locks.setdefault(key, threading.Lock())
+        with sector_lock:
             cached = _stock_strength_cache.get(key)
             if cached and now - cached[0] < ttl:
                 return jsonify(cached[1])
@@ -1598,7 +1990,7 @@ def api_sector_relative_stocks():
                 stocks = fetch_board_stocks(board)
                 total = len(stocks)
                 picks = sorted(stocks, key=lambda s: s.get("amount") or 0,
-                               reverse=True)[:_STOCK_STRENGTH_LIMIT]
+                               reverse=True)[:limit]
 
                 rows_need = 45 if not range_mode else 480
 

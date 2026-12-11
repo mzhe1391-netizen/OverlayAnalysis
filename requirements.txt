@@ -1,8 +1,13 @@
+# 网站后端 + 量价分析
 flask>=3.0
 requests>=2.28
-# 数据源（cn-stock-data 技能依赖，若未安装）
-akshare
+pandas>=2.0
+numpy>=1.24
+akshare>=1.16
 py-mini-racer>=0.6.0
-efinance
-adata
-pysnowball
+beautifulsoup4>=4.12
+lxml>=5.0
+
+# 可选：同花顺登录抓取（wyckoff_strategy/tools/login_and_scrape_ths.py）
+# pip install "scrapling[all]>=0.5.2"
+# scrapling install

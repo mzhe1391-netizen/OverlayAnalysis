@@ -43,7 +43,7 @@
       <div class="quote-row">
         <div class="quote-main">
           <div class="stock-title">
-            <span id="stock-name">--</span>
+            <span id="stock-name" title="双击进入大图（Esc 退出） · ↑/↓ 切换个股">--</span>
             <span id="stock-code" class="muted">--</span>
           </div>
           <div class="price-line">
@@ -55,9 +55,9 @@
         <div id="quote-error" class="quote-error hidden"></div>
       </div>
 
-      <div class="panel">
+      <div class="panel" id="stock-panel">
         <div class="panel-head">
-          <h2>日 K 走势</h2>
+          <h2 id="stock-chart-title" title="双击进入大图（Esc 退出） · ↑/↓ 切换个股">日 K 走势</h2>
           <span class="muted small">K线 · 红涨绿跌 · 下方成交量 · 可拖时间轴</span>
         </div>
         <div class="chart-wrap">
@@ -122,7 +122,7 @@
 
       <div id="side-stock-block" class="hidden">
         <div class="side-head side-stock-head">
-          <h2 id="side-stock-name">--</h2>
+          <h2 id="side-stock-name" title="双击进入大图（Esc 退出） · ↑/↓ 切换个股">--</h2>
           <div class="side-head-right">
             <select class="bars-select" id="side-stock-bars" title="显示K线根数">
               <option value="30">30根</option>

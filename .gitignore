@@ -1,5 +1,30 @@
-*.claude/
-*.png
-*.txt
+# Python
 __pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Logs
 *.log
+
+# Generated data and caches (also contains login cookies / browser profile)
+wyckoff_strategy/data/
+wyckoff_strategy/cache/
+wyckoff_strategy/output/
+data_ths/ths_industry_index/.updating
+data_ths/ths_industry_index/.updated_*
+
+# Secrets and local state
+.env
+*.env
+ths_login_cookies.json
+iwencai_state.json
+ths_browser_profile/
+
+# Scratch
+debug_*.html
+*.png
+.DS_Store
+Thumbs.db
+.claude/

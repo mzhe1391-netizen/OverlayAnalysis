@@ -5,12 +5,16 @@
 
 ## 运行
 
+环境：Python 3.10+。
+
 ```bash
-cd ~\stock_web
+pip install -r requirements.txt
 python app.py
 ```
 
 浏览器打开 <http://127.0.0.1:5000>。
+
+> 网站使用的同花顺行业分类/指数快照在 `data_ths/`（会提交）；登录 cookie、浏览器 profile、临时抓取数据不会提交。
 
 ## 功能（第一版）
 
@@ -20,7 +24,7 @@ python app.py
   - 个股示例：`600519`、`贵州茅台`、`gzmt`；板块示例：`半导体`、`华为汽车`；多义名称会列出候选板块
 - **板块+个股** `/stock`：个股页（无搜索框），从首页带入 `?code=` 加载个股，保留板块侧边栏
 - 板块查询：切换「行业板块 / 概念板块」，返回全部成分股 + 板块指数 K 线；支持板块内筛选、点击个股跳转量价分析
-  - 行业板块：新浪行业（49 个），成分股来自新浪，板块指数用成分股等权合成（标注「成分股等权指数（合成）」）
+  - 行业板块：同花顺 90 个行业；分类/成分股读本地缓存 `data_ths/`（个股报价仍走腾讯），板块指数读本地 120+ 日缓存
   - 概念板块：新浪概念（172 个）成分股；K 线优先用同花顺同名概念指数；无同名指数时用成分股等权合成 K 线
 - 实时报价：现价、涨跌幅、开高低、成交额、换手率、涨跌停价
 - K 线图（红涨绿跌）+ 成交量柱（个股页为纯 K 线，已移除量价文字分析）
@@ -35,7 +39,7 @@ python app.py
 - 量价信号：量比 VR、量能 z 值、换手 z 值、收盘 vs 窗口 VWAP、OBV 5 日变化
 - 异常提示：放量/缩量异常、天量天价、地量地价、量价背离
 - 近 10 日量价形态表（量增价升 / 量缩价跌 等）
-- **大盘+板块** `/overview`：左侧只有板块（概念/行业，无个股），右侧 K 线区域最下方显示「强于大盘的行业/概念板块」列表，跟随左侧 tab 切换：行业=新浪 49 个（按成交额前 8 只估算）、概念=新浪 172 个（按成交额前 6 只估算），20 日超额 > 0，按超额排序，点击直接加载该板块；支持选择起止日期，按所选区间超额排序；只选结束日期时取结束日前 20 个交易日；留空恢复 20 日口径；上方三张图：上证量价图、板块量价图、上证×板块 K 线对照图（无成交量柱）；页面无搜索框，三张图各有 K 线根数选择
+- **大盘+板块** `/overview`：左侧只有板块（概念/行业，无个股），右侧 K 线区域最下方显示「强于大盘的行业/概念板块」列表，跟随左侧 tab 切换：行业=同花顺 90 个行业指数（本地缓存，20 日超额）、概念=新浪 172 个（按成交额前 6 只估算），20 日超额 > 0，按超额排序，点击直接加载该板块；支持选择起止日期，按所选区间超额排序；只选结束日期时取结束日前 20 个交易日；留空恢复 20 日口径；上方三张图：上证量价图、板块量价图、上证×板块 K 线对照图（无成交量柱）；页面无搜索框，三张图各有 K 线根数选择
 - **大盘+板块+个股** `/multi`：三个 K 线界面上下排列
   - 图 1 固定上证指数（不可切换），仅 K 线与量价
   - 图 2 可选择个股、行业板块或概念板块
@@ -46,22 +50,43 @@ python app.py
 ## 技术结构
 
 ```
-app.py              Flask 后端 + 两个 API（页面 / 分析）
-templates/          页面模板
-static/             样式与前端逻辑（原生 JS + Canvas）
+app.py                       Flask 后端
+lib/volume_price_analyzer.py 内置量价分析器（不依赖外部技能目录）
+templates/                   页面模板
+static/                      样式与前端逻辑（原生 JS + Canvas）
+requirements.txt             依赖
+data_ths/                    同花顺行业列表、成分股、90 个行业指数日线快照
+wyckoff_strategy/            威科夫相对强弱引擎、参数草案、可选抓取脚本
 ```
 
-后端直接调用本地技能：
-- `~/.claude/skills/cn-stock-data/scripts` — K 线数据（efinance/akshare 等，自动 fallback）
-- `~/.claude/skills/a-share-volume-price/scripts/volume_price_analyzer.py` — 量价分析
-- 实时报价走腾讯 `qt.gtimg.cn`（复用 paper_trader 的方式）
-- 行业板块：新浪行业接口（`newSinaHy.php` 行业列表 + `Market_Center.getHQNodeData` 成分股），行情用腾讯批量报价；板块指数由成分股等权合成（缓存 6 小时）
+数据来源：
+- 量价分析：`lib/volume_price_analyzer.py`（已内置）
+- 实时报价：腾讯 `qt.gtimg.cn`
+- K 线：东财 → 腾讯 → 新浪，直接 HTTP 请求
+- 行业板块：同花顺 90 个行业；分类/成分股读 `data_ths/` 本地缓存，个股报价走腾讯；指数读 `data_ths/ths_industry_index/`，每日 18:00 后首次打开后台更新（只抓 90 个指数，不抓个股；可用 `THS_INDEX_UPDATE_HOUR` 调整时间）
 - 概念板块：新浪 `getHQNodeData` 分页取全成分股；指数用同花顺 `d.10jqka.com.cn/v4/line/bk_*`
+
+## 威科夫相对强弱引擎（可选）
+
+```bash
+python wyckoff_relative_strength.py selftest
+python wyckoff_relative_strength.py sectors
+python wyckoff_relative_strength.py scan
+```
+
+缓存与输出写在 `wyckoff_strategy/cache`、`wyckoff_strategy/output`（已在 `.gitignore` 中忽略）。
+
+## 同花顺行业数据抓取（可选）
+
+- `wyckoff_strategy/tools/fetch_ths_industry_members.py`：匿名抓取（大板块第 6 页起需要登录，可能不完整）
+- `wyckoff_strategy/tools/login_and_scrape_ths.py`：打开浏览器登录同花顺后补抓（90 个行业）
+- 抓取结果、登录 cookie、浏览器 profile 都在 `wyckoff_strategy/data/`，**已加入 `.gitignore`，不会提交**
+- 数据为当前成分快照，不含历史成分；重跑前请阅读脚本说明
 
 ## 注意
 
 - 仅本地学习/研究用途，分析结果是"疑似信号 + 依据"，不是投资建议。
 - 非交易时段报价为最近一次收盘快照。
 - K 线依次尝试东财（字段最全）→ 腾讯 → 新浪日线。本机线路会重置东财 `/api/qt/stock/kline/get`；腾讯偶尔返回 501 时自动切新浪，保证不断供。
-- 无官方板块指数时用成分股等权合成（见上）。
+- 同花顺行业指数缓存缺失时才用成分股等权合成兜底；正常运行只读缓存。18:00 前打开会显示上一交易日的指数（当天数据尚未发布）。
 - 如果你有可用代理，可以设置 `STOCK_PROXY=http://127.0.0.1:7890` 再启动，程序会额外尝试经代理访问东财。
